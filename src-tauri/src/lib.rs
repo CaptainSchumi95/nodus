@@ -113,6 +113,7 @@ pub fn run() {
             commands::save_workspace_file,
             commands::run_python_script,
             commands::copilot_chat,
+            commands::list_provider_models,
             commands::get_auth_status,
             commands::set_provider_api_key,
             commands::delete_provider_api_key,

@@ -1,17 +1,23 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowUp,
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Eye,
   FileImage,
-  KeyRound,
   LogIn,
-  LogOut,
   Paperclip,
   Play,
-  Send,
-  Settings,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
   Sparkles,
-  Trash2,
   Undo2,
   X,
 } from 'lucide-react';
@@ -23,22 +29,29 @@ import type {
   CopilotMessage,
   CopilotProvider,
   CopilotUiAttachment,
+  ModelOption,
 } from '../types/nodus';
 import { processFilesToAttachments } from '../utils/attachments';
+import {
+  FALLBACK_MODELS,
+  PROVIDER_META,
+  PROVIDER_ORDER,
+  formatModelDisplayName,
+  isProviderConnected,
+} from '../utils/models';
 
 interface AiCopilotDrawerProps {
   open: boolean;
   onClose: () => void;
   config: CopilotConfig;
-  onUpdateConfig: (next: CopilotConfig) => void;
   authStatus: AuthStatus | null;
   authBusy: string | null;
+  liveModels: Partial<Record<CopilotProvider, ModelOption[]>>;
+  modelsLoading: boolean;
+  onRefreshModels: (provider?: CopilotProvider) => Promise<void> | void;
+  onSelectModel: (provider: CopilotProvider, modelId: string) => void;
   onStartChatgptOauth: () => Promise<void> | void;
-  onSignOutChatgpt: () => Promise<void> | void;
   onStartOpenrouterOauth: () => Promise<void> | void;
-  onSignOutOpenrouter: () => Promise<void> | void;
-  onSaveApiKey: (provider: string, apiKey: string) => Promise<void> | void;
-  onDeleteApiKey: (provider: string) => Promise<void> | void;
   messages: CopilotMessage[];
   aiLog: AiLogEntry[];
   canUndoAi: boolean;
@@ -46,34 +59,26 @@ interface AiCopilotDrawerProps {
   busy: boolean;
   demoScriptAvailable: boolean;
   onSendPrompt: (prompt: string, attachments: CopilotUiAttachment[]) => void;
+  onClearChat: () => void;
+  onRetryLast: () => void;
   onUndoAi: () => void;
   onRunDemoScript: () => void;
-  onOpenFullSettings?: () => void;
+  onOpenFullSettings: () => void;
   onNotify: (msg: string, kind?: 'info' | 'success' | 'error') => void;
 }
-
-const MODEL_PLACEHOLDERS: Record<CopilotProvider, string> = {
-  chatgpt: 'gpt-5.4',
-  openrouter: 'google/gemini-2.5-flash',
-  gemini: 'gemini-2.5-flash',
-  claude: 'claude-sonnet-4-20250514',
-  openai: 'gpt-4o-mini',
-  ollama: 'llama3.2-vision',
-};
 
 export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
   open,
   onClose,
   config,
-  onUpdateConfig,
   authStatus,
   authBusy,
+  liveModels,
+  modelsLoading,
+  onRefreshModels,
+  onSelectModel,
   onStartChatgptOauth,
-  onSignOutChatgpt,
   onStartOpenrouterOauth,
-  onSignOutOpenrouter,
-  onSaveApiKey,
-  onDeleteApiKey,
   messages,
   aiLog,
   canUndoAi,
@@ -81,6 +86,8 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
   busy,
   demoScriptAvailable,
   onSendPrompt,
+  onClearChat,
+  onRetryLast,
   onUndoAi,
   onRunDemoScript,
   onOpenFullSettings,
@@ -88,25 +95,74 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
 }) => {
   const { t } = useI18n();
   const [prompt, setPrompt] = useState('');
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [keyDraft, setKeyDraft] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
+  const [customModelId, setCustomModelId] = useState('');
+  const [activityExpanded, setActivityExpanded] = useState(false);
   const [stagedAttachments, setStagedAttachments] = useState<CopilotUiAttachment[]>([]);
   const [processingFiles, setProcessingFiles] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const pickerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (
+        pickerRef.current &&
+        target &&
+        !pickerRef.current.contains(target) &&
+        !pickerBtnRef.current?.contains(target)
+      ) {
+        setPickerOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setPickerOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [pickerOpen]);
+
+  useEffect(() => {
+    if (!open) return;
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [open, messages.length, busy]);
+
+  const anyRemoteConnected = useMemo(() => {
+    return (['chatgpt', 'openrouter', 'gemini', 'claude', 'openai'] as CopilotProvider[]).some(
+      (p) => isProviderConnected(p, authStatus),
+    );
+  }, [authStatus]);
+
+  const activeConnected = isProviderConnected(config.provider, authStatus);
+  const activeModelDisplay = formatModelDisplayName(
+    config.provider,
+    config.model,
+    liveModels,
+    t('copilot.modelAuto'),
+  );
+
+  const orderedProviders = useMemo(() => {
+    return [...PROVIDER_ORDER].sort((a, b) => {
+      if (a === config.provider && b !== config.provider) return -1;
+      if (b === config.provider && a !== config.provider) return 1;
+      const ca = isProviderConnected(a, authStatus) ? 1 : 0;
+      const cb = isProviderConnected(b, authStatus) ? 1 : 0;
+      return cb - ca;
+    });
+  }, [authStatus, config.provider]);
 
   if (!open) return null;
-
-  const isProviderAuthenticated = (): boolean => {
-    if (config.provider === 'ollama') return true;
-    if (config.provider === 'chatgpt') return Boolean(authStatus?.chatgpt.connected);
-    if (config.provider === 'openrouter') return Boolean(authStatus?.openrouter_connected);
-    return Boolean(authStatus?.has_api_key?.[config.provider]);
-  };
-
-  const authenticated = isProviderAuthenticated();
 
   const ingestFiles = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
@@ -155,9 +211,18 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
     onSendPrompt(text, attachmentsToSend);
   };
 
+  const q = modelSearch.trim().toLowerCase();
+  let lastErrorIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.is_error) {
+      lastErrorIdx = i;
+      break;
+    }
+  }
+
   return (
     <aside
-      className="side-panel right"
+      className="side-panel right copilot-panel"
       style={{ position: 'relative' }}
       onDragEnter={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
@@ -193,302 +258,202 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
         </div>
       )}
 
-      <div className="panel-header">
-        <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+      {/* Minimal Antigravity-style Header */}
+      <div className="panel-header" style={{ height: 38 }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
           <Bot size={14} color="#38BDF8" />
           <span>{t('copilot.title')}</span>
-        </span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <span
-            className="badge-chip"
-            style={{ background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}
-          >
-            <span className="dot-live" />
-            {t('copilot.live')}
-          </span>
+            className={`status-dot ${activeConnected ? 'ok' : 'warn'}`}
+            title={`${PROVIDER_META[config.provider].name} · ${
+              activeConnected ? t('copilot.modelConnected') : t('copilot.modelNotConnected')
+            }`}
+          />
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
           <button
             type="button"
             className="dock-btn"
-            onClick={() => setSettingsOpen((s) => !s)}
+            disabled={messages.length === 0 || busy}
+            onClick={onClearChat}
+            title={t('copilot.newChat')}
+          >
+            <Plus size={14} />
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={onOpenFullSettings}
             title={t('copilot.settingsTitle')}
           >
-            <Settings size={13} />
+            <SlidersHorizontal size={13} />
           </button>
-          <button type="button" className="dock-btn" onClick={onClose}>
+          <button type="button" className="dock-btn" onClick={onClose} title={t('common.close')}>
             <X size={13} />
           </button>
         </div>
       </div>
 
-      {!authenticated && !settingsOpen && (
-        <div
-          style={{
-            padding: '8px 10px',
-            borderBottom: '1px solid #232938',
-            background: 'rgba(var(--accent-rgb), 0.08)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-          }}
-        >
-          <span style={{ fontSize: 11.5, color: '#CBD5E1', lineHeight: 1.35 }}>
-            {config.provider === 'chatgpt'
-              ? t('copilot.authMissingChatgpt')
-              : config.provider === 'openrouter'
-                ? t('copilot.authMissingOpenrouter')
-                : t('copilot.authMissingKey')}
-          </span>
-          {config.provider === 'chatgpt' ? (
-            <button
-              type="button"
-              className="pill-btn primary"
-              style={{ flexShrink: 0 }}
-              disabled={authBusy === 'chatgpt'}
-              onClick={() => void onStartChatgptOauth()}
-            >
-              <LogIn size={11} />
-              <span>{t('copilot.connectNow')}</span>
-            </button>
-          ) : config.provider === 'openrouter' ? (
-            <button
-              type="button"
-              className="pill-btn primary"
-              style={{ flexShrink: 0 }}
-              disabled={authBusy === 'openrouter'}
-              onClick={() => void onStartOpenrouterOauth()}
-            >
-              <LogIn size={11} />
-              <span>{t('copilot.connectNow')}</span>
-            </button>
-          ) : onOpenFullSettings ? (
-            <button
-              type="button"
-              className="pill-btn primary"
-              style={{ flexShrink: 0 }}
-              onClick={onOpenFullSettings}
-            >
-              <span>{t('copilot.configureInSettings')}</span>
-            </button>
-          ) : null}
-        </div>
-      )}
-
-      {settingsOpen && (
-        <div
-          style={{
-            padding: 10,
-            borderBottom: '1px solid #232938',
-            background: '#0D1017',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 7,
-          }}
-        >
-          <div className="section-label">{t('copilot.provider')}</div>
-          <select
-            className="input-dark"
-            value={config.provider}
-            onChange={(e) => {
-              setKeyDraft('');
-              onUpdateConfig({
-                ...config,
-                provider: e.target.value as CopilotProvider,
-                api_key: '',
-              });
+      {/* Chat & Activity Stream */}
+      <div className="panel-scroll">
+        {messages.length === 0 && !anyRemoteConnected && config.provider !== 'ollama' && (
+          <div
+            style={{
+              margin: 'auto 0',
+              padding: 16,
+              borderRadius: 12,
+              border: '1px solid #232938',
+              background: 'rgba(13, 16, 23, 0.85)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
             }}
           >
-            <option value="chatgpt">ChatGPT (Sign in · Plus/Pro/Team)</option>
-            <option value="openrouter">OpenRouter (1-Click Sign in)</option>
-            <option value="gemini">Google Gemini (API Key)</option>
-            <option value="claude">Anthropic Claude (API Key)</option>
-            <option value="openai">OpenAI Platform (API Key)</option>
-            <option value="ollama">Local Ollama</option>
-          </select>
-
-          <input
-            className="input-dark mono"
-            placeholder={MODEL_PLACEHOLDERS[config.provider]}
-            value={config.model}
-            onChange={(e) => onUpdateConfig({ ...config, model: e.target.value })}
-          />
-
-          {config.provider === 'chatgpt' ? (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              {authStatus?.chatgpt.connected ? (
-                <>
-                  <span className="badge-chip" style={{ background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}>
-                    <Check size={10} />
-                    {authStatus.chatgpt.email ?? t('copilot.chatgptSignedIn')}
-                  </span>
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={authBusy === 'chatgpt'}
-                    onClick={() => void onSignOutChatgpt()}
-                  >
-                    <LogOut size={11} />
-                    <span>{t('copilot.signOut')}</span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  disabled={authBusy === 'chatgpt'}
-                  onClick={() => void onStartChatgptOauth()}
-                >
-                  <LogIn size={11} />
-                  <span>
-                    {authBusy === 'chatgpt'
-                      ? t('copilot.chatgptSigningIn')
-                      : t('copilot.chatgptSignIn')}
-                  </span>
-                </button>
-              )}
+            <div style={{ fontFamily: 'var(--font-title)', fontSize: 14, letterSpacing: '0.06em', color: '#F1F5F9' }}>
+              {t('copilot.onboardingTitle')}
             </div>
-          ) : config.provider === 'openrouter' ? (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              {authStatus?.openrouter_connected ? (
-                <>
-                  <span className="badge-chip" style={{ background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}>
-                    <Check size={10} />
-                    {t('copilot.openrouterSignedIn')}
-                  </span>
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={authBusy === 'openrouter'}
-                    onClick={() => void onSignOutOpenrouter()}
-                  >
-                    <LogOut size={11} />
-                    <span>{t('copilot.disconnect')}</span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  disabled={authBusy === 'openrouter'}
-                  onClick={() => void onStartOpenrouterOauth()}
-                >
-                  <LogIn size={11} />
-                  <span>
-                    {authBusy === 'openrouter'
-                      ? t('copilot.openrouterSigningIn')
-                      : t('copilot.openrouterSignIn')}
-                  </span>
-                </button>
-              )}
+            <div style={{ fontSize: 12, color: '#94A3B8', lineHeight: 1.48 }}>
+              {t('copilot.onboardingSub')}
             </div>
-          ) : null}
-
-          {config.provider === 'ollama' ? (
-            <input
-              className="input-dark mono"
-              placeholder="http://127.0.0.1:11434"
-              value={config.base_url ?? 'http://127.0.0.1:11434'}
-              onChange={(e) => onUpdateConfig({ ...config, base_url: e.target.value })}
-            />
-          ) : config.provider !== 'chatgpt' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {authStatus?.has_api_key?.[config.provider] && (
-                <span className="badge-chip" style={{ alignSelf: 'flex-start', background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}>
-                  <KeyRound size={10} />
-                  {t('copilot.savedInKeyring')}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+              <button
+                type="button"
+                className="pill-btn primary"
+                style={{ justifyContent: 'center', height: 32 }}
+                disabled={authBusy === 'chatgpt'}
+                onClick={() => void onStartChatgptOauth()}
+              >
+                <LogIn size={13} />
+                <span>
+                  {authBusy === 'chatgpt'
+                    ? t('copilot.chatgptSigningIn')
+                    : t('copilot.chatgptSignIn')}
                 </span>
-              )}
-              <div style={{ display: 'flex', gap: 5 }}>
-                <input
-                  type="password"
-                  className="input-dark mono"
-                  placeholder={t('copilot.apiKeyPlaceholder')}
-                  value={keyDraft}
-                  onChange={(e) => setKeyDraft(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  disabled={!keyDraft.trim() || authBusy === `key:${config.provider}`}
-                  onClick={async () => {
-                    const val = keyDraft.trim();
-                    if (!val) return;
-                    await onSaveApiKey(config.provider, val);
-                    setKeyDraft('');
-                  }}
-                >
-                  <Check size={11} />
-                </button>
-                {authStatus?.has_api_key?.[config.provider] && (
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={authBusy === `key:${config.provider}`}
-                    onClick={() => void onDeleteApiKey(config.provider)}
-                    title={t('copilot.clearKey')}
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                )}
-              </div>
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                style={{ justifyContent: 'center', height: 30 }}
+                disabled={authBusy === 'openrouter'}
+                onClick={() => void onStartOpenrouterOauth()}
+              >
+                <LogIn size={12} />
+                <span>
+                  {authBusy === 'openrouter'
+                    ? t('copilot.openrouterSigningIn')
+                    : t('copilot.openrouterSignIn')}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="dock-btn"
+                style={{ alignSelf: 'center', fontSize: 11.5, color: '#94A3B8', width: 'auto', padding: '4px 8px' }}
+                onClick={onOpenFullSettings}
+              >
+                {t('copilot.otherKeysLink')}
+              </button>
             </div>
-          ) : null}
-
-          {onOpenFullSettings && (
-            <button
-              type="button"
-              className="pill-btn"
-              style={{ alignSelf: 'flex-start', marginTop: 2 }}
-              onClick={onOpenFullSettings}
-            >
-              <Settings size={11} />
-              <span>{t('copilot.openAllSettings')}</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      <div className="panel-scroll">
-        {messages.length === 0 && (
-          <div style={{ color: '#94A3B8', fontSize: 12, lineHeight: 1.5 }}>
-            {t('copilot.emptyHint')}
           </div>
         )}
 
-        {messages.map((m, idx) => (
-          <div
-            key={idx}
-            style={{
-              alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-              maxWidth: '94%',
-              padding: '8px 10px',
-              borderRadius: 8,
-              background:
-                m.role === 'user' ? 'rgba(var(--accent-rgb), 0.16)' : 'rgba(22, 27, 38, 0.9)',
-              border: `1px solid ${m.role === 'user' ? 'rgba(var(--accent-rgb),0.35)' : '#232938'}`,
-              fontSize: 12,
-              lineHeight: 1.45,
-              whiteSpace: 'pre-wrap',
-            }}
-          >
-            {m.attachments && m.attachments.length > 0 && (
-              <div className="chat-thumb-grid">
-                {m.attachments.map((att) => (
-                  <div key={att.id} className="chat-thumb-item" title={att.name}>
-                    <img src={att.preview_url} alt={att.name} />
-                    <div className="attachment-thumb-label">{att.name}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-            {m.content}
+        {messages.length === 0 && (anyRemoteConnected || config.provider === 'ollama') && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 6 }}>
+            <div style={{ color: '#94A3B8', fontSize: 12, lineHeight: 1.5 }}>
+              {t('copilot.emptyHint')}
+            </div>
+            <div style={{ fontSize: 11.5, color: '#64748B' }}>{t('copilot.starterAttachHint')}</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+              <button
+                type="button"
+                className="palette-item"
+                style={{ fontSize: 12, color: '#CBD5E1' }}
+                disabled={busy}
+                onClick={() => submit(t('copilot.starterBpmn'))}
+              >
+                <Sparkles size={12} color="#38BDF8" />
+                <span>{t('copilot.starterBpmn')}</span>
+              </button>
+              <button
+                type="button"
+                className="palette-item"
+                style={{ fontSize: 12, color: '#CBD5E1' }}
+                disabled={busy}
+                onClick={() => submit(t('copilot.starterClass'))}
+              >
+                <Sparkles size={12} color="var(--accent-cobalt)" />
+                <span>{t('copilot.starterClass')}</span>
+              </button>
+            </div>
           </div>
-        ))}
+        )}
+
+        {messages.map((m, idx) => {
+          const bubbleClass =
+            m.role === 'user'
+              ? 'chat-bubble user'
+              : m.is_error
+                ? 'chat-bubble error'
+                : 'chat-bubble assistant';
+          return (
+            <div key={idx} className={bubbleClass}>
+              {m.attachments && m.attachments.length > 0 && (
+                <div className="chat-thumb-grid">
+                  {m.attachments.map((att) => (
+                    <div key={att.id} className="chat-thumb-item" title={att.name}>
+                      <img src={att.preview_url} alt={att.name} />
+                      <div className="attachment-thumb-label">{att.name}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {m.is_error ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
+                    <AlertCircle size={14} color="#FB7185" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span style={{ flex: 1, minWidth: 0 }}>{m.content}</span>
+                  </div>
+                  {idx === lastErrorIdx && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        style={{ height: 24, fontSize: 11 }}
+                        onClick={() => setPickerOpen(true)}
+                      >
+                        <ChevronUp size={11} />
+                        <span>{t('copilot.switchModelBtn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pill-btn primary"
+                        style={{ height: 24, fontSize: 11 }}
+                        disabled={busy}
+                        onClick={onRetryLast}
+                      >
+                        <RotateCcw size={11} />
+                        <span>{t('copilot.retryBtn')}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                m.content
+              )}
+            </div>
+          );
+        })}
+
+        {busy && (
+          <div className="chat-bubble assistant" style={{ color: '#94A3B8', fontStyle: 'italic' }}>
+            {t('copilot.thinking')}
+          </div>
+        )}
 
         {aiLog.length > 0 && (
           <div
             style={{
-              padding: 8,
+              padding: '7px 9px',
               borderRadius: 8,
               background: '#0A0C11',
               border: '1px solid #232938',
@@ -497,10 +462,26 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
               gap: 4,
             }}
           >
-            <div className="section-label" style={{ marginBottom: 2 }}>
-              {t('copilot.activity')}
-            </div>
-            {aiLog.slice(-8).map((entry) => (
+            <button
+              type="button"
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                cursor: 'pointer',
+                color: '#94A3B8',
+              }}
+              onClick={() => setActivityExpanded((v) => !v)}
+            >
+              <span className="section-label" style={{ marginBottom: 0 }}>
+                {t('copilot.activity')} ({aiLog.length})
+              </span>
+              {activityExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </button>
+            {(activityExpanded ? aiLog.slice(-16) : aiLog.slice(-4)).map((entry) => (
               <div
                 key={entry.id}
                 className="mono"
@@ -516,36 +497,209 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
                 }}
                 title={entry.summary}
               >
-                <Check size={10} />
-                <span>{entry.summary}</span>
+                <Check size={10} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{entry.summary}</span>
               </div>
             ))}
           </div>
         )}
 
-        {canUndoAi && (
-          <button
-            type="button"
-            className="pill-btn"
-            style={{ alignSelf: 'flex-start', borderColor: '#38BDF8', color: '#38BDF8' }}
-            onClick={onUndoAi}
-            title={lastAiLabel ?? t('copilot.undoAiTitle')}
-          >
-            <Undo2 size={12} />
-            <span>{t('copilot.undoAi')}</span>
-          </button>
-        )}
+        <div ref={scrollEndRef} />
       </div>
 
-      <div
-        style={{
-          padding: 10,
-          borderTop: '1px solid #232938',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 6,
-        }}
-      >
+      {/* Unified Antigravity-style Composer + Upward Model Picker Popover */}
+      <div className="copilot-composer-wrap">
+        {pickerOpen && (
+          <div ref={pickerRef} className="model-picker-popover">
+            <div className="model-picker-search">
+              <Search size={13} color="#64748B" />
+              <input
+                className="input-dark"
+                style={{ border: 'none', background: 'transparent', padding: '2px 0', flex: 1 }}
+                placeholder={t('copilot.searchModels')}
+                value={modelSearch}
+                onChange={(e) => setModelSearch(e.target.value)}
+                autoFocus
+              />
+              <button
+                type="button"
+                className="copilot-icon-btn"
+                disabled={modelsLoading}
+                onClick={() => void onRefreshModels()}
+                title={t('copilot.refreshModels')}
+              >
+                <RefreshCw size={12} className={modelsLoading ? 'spin' : undefined} />
+              </button>
+            </div>
+
+            <div className="model-picker-list">
+              {orderedProviders.map((prov) => {
+                const connected = isProviderConnected(prov, authStatus);
+                const rawList = liveModels[prov]?.length
+                  ? liveModels[prov]!
+                  : FALLBACK_MODELS[prov];
+                const filtered = q
+                  ? rawList.filter(
+                      (m) =>
+                        m.label.toLowerCase().includes(q) ||
+                        m.id.toLowerCase().includes(q) ||
+                        PROVIDER_META[prov].name.toLowerCase().includes(q),
+                    )
+                  : rawList;
+
+                if (q && filtered.length === 0) return null;
+
+                return (
+                  <div key={prov} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <div className="model-picker-group-hdr">
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span className={`status-dot ${connected ? 'ok' : 'warn'}`} />
+                        <span>{PROVIDER_META[prov].name}</span>
+                        {prov === 'chatgpt' && connected && authStatus?.chatgpt.email && (
+                          <span style={{ fontWeight: 400, textTransform: 'none', color: '#64748B' }}>
+                            · {authStatus.chatgpt.email}
+                          </span>
+                        )}
+                      </span>
+                      {connected ? (
+                        <span style={{ color: '#34D399', fontSize: 10 }}>
+                          {t('copilot.modelConnected')}
+                        </span>
+                      ) : prov === 'chatgpt' ? (
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ height: 19, padding: '0 6px', fontSize: 10 }}
+                          disabled={authBusy === 'chatgpt'}
+                          onClick={() => {
+                            setPickerOpen(false);
+                            void onStartChatgptOauth();
+                          }}
+                        >
+                          {t('copilot.modelSignInAction')}
+                        </button>
+                      ) : prov === 'openrouter' ? (
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ height: 19, padding: '0 6px', fontSize: 10 }}
+                          disabled={authBusy === 'openrouter'}
+                          onClick={() => {
+                            setPickerOpen(false);
+                            void onStartOpenrouterOauth();
+                          }}
+                        >
+                          {t('copilot.modelSignInAction')}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ height: 19, padding: '0 6px', fontSize: 10 }}
+                          onClick={() => {
+                            setPickerOpen(false);
+                            onOpenFullSettings();
+                          }}
+                        >
+                          API Key
+                        </button>
+                      )}
+                    </div>
+
+                    {filtered.slice(0, 12).map((item) => {
+                      const isActive =
+                        config.provider === prov &&
+                        (config.model === item.id || (!config.model && rawList[0]?.id === item.id));
+                      return (
+                        <button
+                          key={`${prov}:${item.id}`}
+                          type="button"
+                          className={`model-picker-item ${isActive ? 'active' : ''}`}
+                          onClick={() => {
+                            onSelectModel(prov, item.id);
+                            setPickerOpen(false);
+                          }}
+                        >
+                          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.label}
+                          </span>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                            {item.supports_vision && (
+                              <span title="PDF & Image Vision">
+                                <Eye size={11} color="#64748B" />
+                              </span>
+                            )}
+                            {item.badge && (
+                              <span
+                                className="badge-chip"
+                                style={{
+                                  fontSize: 9.5,
+                                  padding: '1px 5px',
+                                  background: 'rgba(56, 189, 248, 0.12)',
+                                  color: '#38BDF8',
+                                }}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                            {isActive && <Check size={12} color="var(--accent-cobalt)" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+
+              {q &&
+                orderedProviders.every((prov) => {
+                  const rawList = liveModels[prov]?.length
+                    ? liveModels[prov]!
+                    : FALLBACK_MODELS[prov];
+                  return !rawList.some(
+                    (m) =>
+                      m.label.toLowerCase().includes(q) ||
+                      m.id.toLowerCase().includes(q) ||
+                      PROVIDER_META[prov].name.toLowerCase().includes(q),
+                  );
+                }) && (
+                  <div style={{ padding: 12, textAlign: 'center', fontSize: 12, color: '#64748B' }}>
+                    {t('copilot.noMatchingModels')}
+                  </div>
+                )}
+            </div>
+
+            <div className="model-picker-footer">
+              <input
+                className="input-dark mono"
+                style={{ flex: 1, fontSize: 11, height: 26, padding: '2px 7px' }}
+                placeholder={t('copilot.customModelPlaceholder')}
+                value={customModelId}
+                onChange={(e) => setCustomModelId(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && customModelId.trim()) {
+                    e.preventDefault();
+                    onSelectModel(config.provider, customModelId.trim());
+                    setCustomModelId('');
+                    setPickerOpen(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="pill-btn"
+                style={{ height: 26, fontSize: 11, whiteSpace: 'nowrap' }}
+                onClick={() => {
+                  setPickerOpen(false);
+                  onOpenFullSettings();
+                }}
+              >
+                {t('copilot.modelManageAccounts')}
+              </button>
+            </div>
+          </div>
+        )}
+
         <input
           ref={fileInputRef}
           type="file"
@@ -561,63 +715,54 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
         />
 
         {processingFiles && (
-          <div className="mono" style={{ fontSize: 11, color: '#38BDF8' }}>
+          <div className="mono" style={{ fontSize: 11, color: '#38BDF8', marginBottom: 6 }}>
             {t('copilot.processingFiles')}
           </div>
         )}
 
-        {stagedAttachments.length > 0 && (
-          <>
-            <div className="attachment-strip">
-              {stagedAttachments.map((att) => (
-                <div key={att.id} className="attachment-thumb" title={att.name}>
-                  <img src={att.preview_url} alt={att.name} />
-                  <div className="attachment-thumb-label">{att.name}</div>
-                  <button
-                    type="button"
-                    className="attachment-remove-btn"
-                    onClick={() =>
-                      setStagedAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                    }
-                    aria-label="Remove attachment"
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-              ))}
+        <div className="copilot-composer">
+          {stagedAttachments.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div className="attachment-strip" style={{ paddingTop: 0 }}>
+                {stagedAttachments.map((att) => (
+                  <div key={att.id} className="attachment-thumb" title={att.name}>
+                    <img src={att.preview_url} alt={att.name} />
+                    <div className="attachment-thumb-label">{att.name}</div>
+                    <button
+                      type="button"
+                      className="attachment-remove-btn"
+                      onClick={() =>
+                        setStagedAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                      }
+                      aria-label="Remove attachment"
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="pill-btn"
+                style={{
+                  alignSelf: 'flex-start',
+                  borderColor: 'rgba(var(--accent-rgb), 0.45)',
+                  color: '#93C5FD',
+                  fontSize: 11,
+                  height: 23,
+                }}
+                disabled={busy || processingFiles}
+                onClick={() => submit(t('copilot.recreateModelioPrompt'))}
+              >
+                <Sparkles size={11} />
+                <span>{t('copilot.recreateModelioChip')}</span>
+              </button>
             </div>
-            <button
-              type="button"
-              className="pill-btn"
-              style={{
-                alignSelf: 'flex-start',
-                borderColor: 'rgba(var(--accent-rgb), 0.45)',
-                color: '#93C5FD',
-                fontSize: 11,
-              }}
-              disabled={busy || processingFiles}
-              onClick={() => submit(t('copilot.recreateModelioPrompt'))}
-            >
-              <Sparkles size={11} />
-              <span>{t('copilot.recreateModelioChip')}</span>
-            </button>
-          </>
-        )}
+          )}
 
-        <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}>
-          <button
-            type="button"
-            className="pill-btn"
-            style={{ height: 34, padding: '0 9px' }}
-            title={t('copilot.attachTitle')}
-            disabled={busy || processingFiles}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Paperclip size={13} />
-          </button>
           <textarea
             rows={2}
-            className="input-dark copilot-textarea"
+            className="copilot-composer-input"
             placeholder={busy ? t('copilot.inputBusy') : t('copilot.inputPlaceholder')}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -629,26 +774,71 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
               }
             }}
           />
-          {demoScriptAvailable && (
-            <button
-              type="button"
-              className="pill-btn"
-              style={{ height: 34 }}
-              title={t('copilot.runDemoTitle')}
-              onClick={onRunDemoScript}
-            >
-              <Play size={12} color="#34D399" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="pill-btn primary"
-            style={{ height: 34 }}
-            disabled={busy || processingFiles || (!prompt.trim() && stagedAttachments.length === 0)}
-            onClick={() => submit()}
-          >
-            <Send size={12} />
-          </button>
+
+          <div className="copilot-composer-bar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+              <button
+                type="button"
+                className="copilot-icon-btn"
+                title={t('copilot.attachTitle')}
+                disabled={busy || processingFiles}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip size={13} />
+              </button>
+
+              <button
+                ref={pickerBtnRef}
+                type="button"
+                className="model-picker-pill"
+                onClick={() => setPickerOpen((o) => !o)}
+                title={`${PROVIDER_META[config.provider].name} · ${config.model || activeModelDisplay}`}
+              >
+                <span className={`status-dot ${activeConnected ? 'ok' : 'warn'}`} />
+                <span className="model-picker-pill-label">{activeModelDisplay}</span>
+                <ChevronUp size={12} style={{ flexShrink: 0, color: '#94A3B8' }} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+              {canUndoAi && (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ height: 24, padding: '0 7px', fontSize: 10.5, borderColor: '#38BDF8', color: '#38BDF8' }}
+                  onClick={onUndoAi}
+                  title={lastAiLabel ?? t('copilot.undoAiTitle')}
+                >
+                  <Undo2 size={11} />
+                  <span>{t('copilot.undoAi')}</span>
+                </button>
+              )}
+
+              {demoScriptAvailable && (
+                <button
+                  type="button"
+                  className="copilot-icon-btn"
+                  title={t('copilot.runDemoTitle')}
+                  onClick={onRunDemoScript}
+                >
+                  <Play size={12} color="#34D399" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="copilot-send-btn"
+                disabled={
+                  busy ||
+                  processingFiles ||
+                  (!prompt.trim() && stagedAttachments.length === 0)
+                }
+                onClick={() => submit()}
+              >
+                <ArrowUp size={14} />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </aside>

@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::auth::{self, AuthStatus};
-use crate::copilot::{self, CopilotConfig, CopilotMessage, CopilotResponse};
+use crate::copilot::{self, CopilotConfig, CopilotMessage, CopilotResponse, ModelOption};
 use crate::mcp_clients::{self, McpClientStatus, McpCommandInfo};
 use crate::watcher::{start_workspace_watcher, WorkspaceWatcher};
 
@@ -478,6 +478,14 @@ pub async fn copilot_chat(
     active_diagram_name: Option<String>,
 ) -> Result<CopilotResponse, String> {
     copilot::run_copilot_chat(&state.engine, config, messages, active_diagram_name).await
+}
+
+#[tauri::command]
+pub async fn list_provider_models(
+    provider: String,
+    base_url: Option<String>,
+) -> Result<Vec<ModelOption>, String> {
+    copilot::list_provider_models(&provider, base_url.as_deref()).await
 }
 
 #[tauri::command]

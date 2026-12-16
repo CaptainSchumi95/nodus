@@ -22,8 +22,8 @@ import type {
   CameraState,
   CopilotConfig,
   CopilotMessage,
+  CopilotProvider,
   CopilotUiAttachment,
-  CopilotWireMessage,
   Diagram,
   DiagramKind,
   Diagnostic,
@@ -31,6 +31,7 @@ import type {
   GitCommitInfo,
   McpClientStatus,
   McpCommandInfo,
+  ModelOption,
   Package,
   QuickFix,
   RelationKind,
@@ -40,6 +41,7 @@ import type {
   XRayImpact,
 } from '../types/nodus';
 import { AiCopilotDrawer } from './AiCopilotDrawer';
+import { buildCleanWireMessages, isProviderConnected } from '../utils/models';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ExportModal } from './ExportModal';
@@ -67,10 +69,15 @@ function loadCopilotConfig(): CopilotConfig {
     const raw = localStorage.getItem(COPILOT_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CopilotConfig>;
+      const provider = parsed.provider ?? 'chatgpt';
+      let model = typeof parsed.model === 'string' ? parsed.model : '';
+      if (provider === 'chatgpt' && model === 'gpt-5.4') {
+        model = '';
+      }
       return {
-        provider: parsed.provider ?? 'chatgpt',
+        provider,
         api_key: '',
-        model: typeof parsed.model === 'string' ? parsed.model : '',
+        model,
         base_url: typeof parsed.base_url === 'string' ? parsed.base_url : '',
       };
     }
@@ -143,6 +150,8 @@ export const App: React.FC = () => {
   const [mcpClients, setMcpClients] = useState<McpClientStatus[]>([]);
   const [mcpBusy, setMcpBusy] = useState<string | null>(null);
   const [mcpCommandInfo, setMcpCommandInfo] = useState<McpCommandInfo | null>(null);
+  const [liveModels, setLiveModels] = useState<Partial<Record<CopilotProvider, ModelOption[]>>>({});
+  const [modelsLoading, setModelsLoading] = useState(false);
 
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -216,6 +225,8 @@ export const App: React.FC = () => {
   const pendingUpdateRef = useRef<import('@tauri-apps/plugin-updater').Update | null>(null);
   const updateBootCheckedRef = useRef(false);
   const updateInstallingRef = useRef(false);
+  const copilotConfigRef = useRef(copilotConfig);
+  copilotConfigRef.current = copilotConfig;
 
   const openSettings = useCallback((tab: SettingsTab = 'general') => {
     setSettingsTab(tab);
@@ -352,6 +363,63 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const updateCopilotConfig = useCallback((next: CopilotConfig) => {
+    const cleaned = { ...next, api_key: '' };
+    setCopilotConfig(cleaned);
+    saveCopilotConfigSafe(cleaned);
+  }, []);
+
+  const refreshLiveModels = useCallback(
+    async (auth: AuthStatus | null, targetProvider?: CopilotProvider) => {
+      if (!bridge.isTauri()) return;
+      const candidates: CopilotProvider[] = targetProvider
+        ? [targetProvider]
+        : [
+            ...(['chatgpt', 'openrouter', 'gemini', 'claude', 'openai'] as CopilotProvider[]).filter(
+              (p) => isProviderConnected(p, auth),
+            ),
+            'ollama',
+          ];
+      if (candidates.length === 0) return;
+
+      setModelsLoading(true);
+      try {
+        const curCfg = copilotConfigRef.current;
+        const settled = await Promise.allSettled(
+          candidates.map(async (prov) => {
+            const list = await bridge.listProviderModels(
+              prov,
+              prov === curCfg.provider ? curCfg.base_url : undefined,
+            );
+            return [prov, list] as const;
+          }),
+        );
+
+        const additions: Partial<Record<CopilotProvider, ModelOption[]>> = {};
+        for (const res of settled) {
+          if (res.status === 'fulfilled') {
+            additions[res.value[0]] = res.value[1];
+          }
+        }
+        if (Object.keys(additions).length > 0) {
+          setLiveModels((prev) => ({ ...prev, ...additions }));
+          const activeList = additions[curCfg.provider];
+          if (activeList && activeList.length > 0) {
+            const hasCur = Boolean(
+              curCfg.model.trim() && activeList.some((m) => m.id === curCfg.model.trim()),
+            );
+            if (!curCfg.model.trim() || (curCfg.provider === 'chatgpt' && !hasCur)) {
+              updateCopilotConfig({ ...curCfg, model: activeList[0]!.id });
+            }
+          }
+        }
+      } finally {
+        setModelsLoading(false);
+      }
+    },
+    [updateCopilotConfig],
+  );
+
   const refreshAuthAndMcp = useCallback(async () => {
     if (!bridge.isTauri()) return;
     try {
@@ -363,10 +431,11 @@ export const App: React.FC = () => {
       setAuthStatus(auth);
       setMcpClients(clients);
       setMcpCommandInfo(cmdInfo);
+      void refreshLiveModels(auth);
     } catch {
       // ignore if invoked before backend ready
     }
-  }, []);
+  }, [refreshLiveModels]);
 
   useEffect(() => {
     if (!bridge.isTauri()) return;
@@ -393,26 +462,22 @@ export const App: React.FC = () => {
     void runMigrationAndLoad();
   }, [refreshAuthAndMcp]);
 
-  const updateCopilotConfig = useCallback((next: CopilotConfig) => {
-    const cleaned = { ...next, api_key: '' };
-    setCopilotConfig(cleaned);
-    saveCopilotConfigSafe(cleaned);
-  }, []);
-
   const handleStartChatgptOauth = useCallback(
     async (opts?: { customClientId?: string; forceReregister?: boolean }) => {
       setAuthBusy('chatgpt');
       try {
         const nextAuth = await bridge.startChatgptOauth(opts);
         setAuthStatus(nextAuth);
+        updateCopilotConfig({ ...copilotConfigRef.current, provider: 'chatgpt', model: '' });
         notify(t('copilot.chatgptSignedIn'), 'success');
+        await refreshLiveModels(nextAuth, 'chatgpt');
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), 'error');
       } finally {
         setAuthBusy(null);
       }
     },
-    [notify, t],
+    [notify, refreshLiveModels, t, updateCopilotConfig],
   );
 
   const handleSignOutChatgpt = useCallback(
@@ -436,13 +501,19 @@ export const App: React.FC = () => {
     try {
       const nextAuth = await bridge.startOpenrouterOauth();
       setAuthStatus(nextAuth);
+      updateCopilotConfig({
+        ...copilotConfigRef.current,
+        provider: 'openrouter',
+        model: 'google/gemini-2.5-flash',
+      });
       notify(t('copilot.openrouterSignedIn'), 'success');
+      await refreshLiveModels(nextAuth, 'openrouter');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setAuthBusy(null);
     }
-  }, [notify, t]);
+  }, [notify, refreshLiveModels, t, updateCopilotConfig]);
 
   const handleSignOutOpenrouter = useCallback(async () => {
     setAuthBusy('openrouter');
@@ -464,13 +535,37 @@ export const App: React.FC = () => {
         const nextAuth = await bridge.setProviderApiKey(provider, apiKey);
         setAuthStatus(nextAuth);
         notify(t('copilot.keySavedNotify'), 'success');
+        if (
+          provider === 'gemini' ||
+          provider === 'claude' ||
+          provider === 'openai' ||
+          provider === 'openrouter'
+        ) {
+          void refreshLiveModels(nextAuth, provider);
+        }
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), 'error');
       } finally {
         setAuthBusy(null);
       }
     },
-    [notify, t],
+    [notify, refreshLiveModels, t],
+  );
+
+  const handleSelectModel = useCallback(
+    (provider: CopilotProvider, modelId: string) => {
+      updateCopilotConfig({ ...copilotConfigRef.current, provider, model: modelId });
+      if (!isProviderConnected(provider, authStatus)) {
+        if (provider === 'chatgpt') {
+          void handleStartChatgptOauth();
+        } else if (provider === 'openrouter') {
+          void handleStartOpenrouterOauth();
+        } else if (provider !== 'ollama') {
+          openSettings('project_ai');
+        }
+      }
+    },
+    [authStatus, handleStartChatgptOauth, handleStartOpenrouterOauth, openSettings, updateCopilotConfig],
   );
 
   const handleDeleteApiKey = useCallback(
@@ -1655,58 +1750,22 @@ export const App: React.FC = () => {
     [notify, refreshState, t],
   );
 
-  const handleSendCopilot = useCallback(
-    async (text: string, attachments: CopilotUiAttachment[] = []) => {
-      const effectiveText =
-        text.trim() || (attachments.length > 0 ? t('copilot.defaultAttachmentPrompt') : '');
-      if (!effectiveText && attachments.length === 0) return;
-
-      const userMsg: CopilotMessage = {
-        role: 'user',
-        content: effectiveText,
-        attachments: attachments.length > 0 ? attachments : undefined,
-      };
-      const nextMsgs: CopilotMessage[] = [...copilotMessages, userMsg];
-      setCopilotMessages(nextMsgs);
+  const runCopilotConversation = useCallback(
+    async (conversation: CopilotMessage[]) => {
       setCopilotBusy(true);
-
       const prevDiagramIds = new Set(Object.keys(snapshot?.project.diagrams ?? {}));
-
-      // Send full image payloads for the 2 most recent attachment turns to keep IPC compact
-      const attachmentTurnIndices = nextMsgs
-        .map((m, idx) => (m.attachments && m.attachments.length > 0 ? idx : -1))
-        .filter((idx) => idx >= 0);
-      const keepFullSet = new Set(attachmentTurnIndices.slice(-2));
-
-      const wireMsgs: CopilotWireMessage[] = nextMsgs.map((m, idx) => {
-        if (!m.attachments || m.attachments.length === 0) {
-          return { role: m.role, content: m.content };
-        }
-        if (keepFullSet.has(idx)) {
-          return {
-            role: m.role,
-            content: m.content,
-            attachments: m.attachments.map((att) => ({
-              name: att.name,
-              mime_type: att.mime_type,
-              data_base64: att.data_base64,
-              extracted_text: att.extracted_text,
-            })),
-          };
-        }
-        const names = m.attachments.map((a) => a.name).join(', ');
-        return {
-          role: m.role,
-          content: `${m.content}\n[Previously attached: ${names}]`.trim(),
-        };
-      });
+      const wireMsgs = buildCleanWireMessages(conversation);
+      const activeCfg = copilotConfigRef.current;
 
       try {
         const resp = await bridge.copilotChat(
-          { ...copilotConfig, api_key: '' },
+          { ...activeCfg, api_key: '' },
           wireMsgs,
           activeDiagram?.name ?? null,
         );
+        if (resp.used_model && resp.used_model !== copilotConfigRef.current.model) {
+          updateCopilotConfig({ ...copilotConfigRef.current, model: resp.used_model });
+        }
         setCopilotMessages((prev) => [...prev, { role: 'assistant', content: resp.reply || 'Done.' }]);
         const updatedSnap = await bridge.getAppState();
         setSnapshot(updatedSnap);
@@ -1726,23 +1785,46 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        setCopilotMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${msg}` }]);
+        setCopilotMessages((prev) => [...prev, { role: 'assistant', content: msg, is_error: true }]);
         notify(msg, 'error');
       } finally {
         setCopilotBusy(false);
       }
     },
-    [
-      copilotMessages,
-      copilotConfig,
-      activeDiagram,
-      activeDiagramId,
-      snapshot,
-      recordRecentWorkspace,
-      notify,
-      t,
-    ],
+    [activeDiagram, activeDiagramId, snapshot, recordRecentWorkspace, notify, updateCopilotConfig],
   );
+
+  const handleSendCopilot = useCallback(
+    async (text: string, attachments: CopilotUiAttachment[] = []) => {
+      const effectiveText =
+        text.trim() || (attachments.length > 0 ? t('copilot.defaultAttachmentPrompt') : '');
+      if (!effectiveText && attachments.length === 0) return;
+
+      const userMsg: CopilotMessage = {
+        role: 'user',
+        content: effectiveText,
+        attachments: attachments.length > 0 ? attachments : undefined,
+      };
+      const nextMsgs: CopilotMessage[] = [...copilotMessages, userMsg];
+      setCopilotMessages(nextMsgs);
+      await runCopilotConversation(nextMsgs);
+    },
+    [copilotMessages, runCopilotConversation, t],
+  );
+
+  const handleRetryLastCopilot = useCallback(async () => {
+    const cleaned = [...copilotMessages];
+    while (cleaned.length > 0 && cleaned[cleaned.length - 1]?.is_error) {
+      cleaned.pop();
+    }
+    if (cleaned.length === 0) return;
+    setCopilotMessages(cleaned);
+    await runCopilotConversation(cleaned);
+  }, [copilotMessages, runCopilotConversation]);
+
+  const handleClearCopilotChat = useCallback(() => {
+    setCopilotMessages([]);
+  }, []);
 
   const handleUndo = useCallback(async () => {
     try {
@@ -2710,15 +2792,14 @@ export const App: React.FC = () => {
               open={copilotOpen}
               onClose={() => setCopilotOpen(false)}
               config={copilotConfig}
-              onUpdateConfig={updateCopilotConfig}
               authStatus={authStatus}
               authBusy={authBusy}
+              liveModels={liveModels}
+              modelsLoading={modelsLoading}
+              onRefreshModels={(prov) => refreshLiveModels(authStatus, prov)}
+              onSelectModel={handleSelectModel}
               onStartChatgptOauth={() => void handleStartChatgptOauth()}
-              onSignOutChatgpt={() => void handleSignOutChatgpt(false)}
               onStartOpenrouterOauth={() => void handleStartOpenrouterOauth()}
-              onSignOutOpenrouter={() => void handleSignOutOpenrouter()}
-              onSaveApiKey={handleSaveApiKey}
-              onDeleteApiKey={handleDeleteApiKey}
               messages={copilotMessages}
               aiLog={snapshot.ai_log}
               canUndoAi={snapshot.can_undo_ai}
@@ -2726,6 +2807,8 @@ export const App: React.FC = () => {
               busy={copilotBusy}
               demoScriptAvailable={demoScriptAvailable}
               onSendPrompt={(p, atts) => void handleSendCopilot(p, atts)}
+              onClearChat={handleClearCopilotChat}
+              onRetryLast={() => void handleRetryLastCopilot()}
               onUndoAi={() => void handleUndoAi()}
               onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
               onOpenFullSettings={() => openSettings('project_ai')}
@@ -2913,6 +2996,7 @@ export const App: React.FC = () => {
         copilotConfig={copilotConfig}
         authStatus={authStatus}
         authBusy={authBusy}
+        liveModels={liveModels}
         mcpClients={mcpClients}
         mcpBusy={mcpBusy}
         mcpCommandInfo={mcpCommandInfo}

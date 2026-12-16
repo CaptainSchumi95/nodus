@@ -11,6 +11,7 @@ import type {
   GitStatusReport,
   McpClientStatus,
   McpCommandInfo,
+  ModelOption,
   QuickFix,
   VisualDiffReport,
   XRayImpact,
@@ -198,6 +199,13 @@ export async function copilotChat(
   activeDiagramName: string | null,
 ): Promise<CopilotResponse> {
   return tauriInvoke('copilot_chat', { config, messages, activeDiagramName });
+}
+
+export async function listProviderModels(
+  provider: string,
+  baseUrl?: string,
+): Promise<ModelOption[]> {
+  return tauriInvoke('list_provider_models', { provider, baseUrl: baseUrl ?? null });
 }
 
 export async function getAuthStatus(): Promise<AuthStatus> {

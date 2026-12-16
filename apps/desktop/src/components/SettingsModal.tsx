@@ -46,9 +46,11 @@ import type {
   CopilotProvider,
   McpClientStatus,
   McpCommandInfo,
+  ModelOption,
   Project,
   UpdateStatus,
 } from '../types/nodus';
+import { FALLBACK_MODELS } from '../utils/models';
 
 interface ProjectMetadataPayload {
   name: string;
@@ -67,6 +69,7 @@ interface SettingsModalProps {
   copilotConfig: CopilotConfig;
   authStatus: AuthStatus | null;
   authBusy: string | null;
+  liveModels: Partial<Record<CopilotProvider, ModelOption[]>>;
   mcpClients: McpClientStatus[];
   mcpBusy: string | null;
   mcpCommandInfo: McpCommandInfo | null;
@@ -99,6 +102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   copilotConfig,
   authStatus,
   authBusy,
+  liveModels,
   mcpClients,
   mcpBusy,
   mcpCommandInfo,
@@ -227,13 +231,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
 
   const modelPlaceholderByProvider: Record<CopilotProvider, string> = {
-    chatgpt: 'gpt-5.4',
+    chatgpt: `${t('copilot.modelAuto')} (gpt-5.3-codex)`,
     openrouter: 'google/gemini-2.5-flash',
     gemini: 'gemini-2.5-flash',
     claude: 'claude-sonnet-4-20250514',
-    openai: 'gpt-4o-mini',
+    openai: 'gpt-4.1',
     ollama: 'llama3.2-vision',
   };
+
+  const suggestedModels =
+    liveModels[copilotConfig.provider]?.length
+      ? liveModels[copilotConfig.provider]!
+      : FALLBACK_MODELS[copilotConfig.provider];
 
   const uiPresets = [0.85, 1.0, 1.1, 1.2, 1.3];
   const shortcuts: Array<{ keys: string[]; label: string }> = [
@@ -1058,12 +1067,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="section-label">{t('settings.ai.model')}</div>
                       <input
                         className="input-dark mono"
+                        list="nodus-provider-models"
                         value={copilotConfig.model}
                         placeholder={modelPlaceholderByProvider[copilotConfig.provider]}
                         onChange={(e) =>
                           onUpdateCopilotConfig({ ...copilotConfig, model: e.target.value })
                         }
                       />
+                      <datalist id="nodus-provider-models">
+                        {suggestedModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </datalist>
                     </div>
                   </div>
 

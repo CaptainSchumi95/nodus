@@ -360,12 +360,21 @@ export interface CopilotMessage {
   role: 'user' | 'assistant';
   content: string;
   attachments?: CopilotUiAttachment[];
+  is_error?: boolean;
 }
 
 export interface CopilotWireMessage {
   role: 'user' | 'assistant';
   content: string;
   attachments?: CopilotAttachmentPayload[];
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  provider: CopilotProvider;
+  supports_vision: boolean;
+  badge?: string | null;
 }
 
 export interface ChatGptAuthInfo {
@@ -423,6 +432,7 @@ export interface ExecutedToolLog {
 export interface CopilotResponse {
   reply: string;
   tool_calls: ExecutedToolLog[];
+  used_model?: string | null;
 }
 
 export type ViewMode = 'diagram' | 'xray' | 'git_diff';

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use nodus_core::command::ActorTag;
 use nodus_mcp::tools::{execute_batch_calls, tool_definitions, ToolCallItem};
 use nodus_mcp::SharedEngine;
@@ -47,6 +49,17 @@ pub struct ExecutedToolLog {
 pub struct CopilotResponse {
     pub reply: String,
     pub tool_calls: Vec<ExecutedToolLog>,
+    #[serde(default)]
+    pub used_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    pub provider: String,
+    pub supports_vision: bool,
+    pub badge: Option<String>,
 }
 
 fn resolve_api_key(provider: &str, config: &CopilotConfig) -> Result<String, String> {
@@ -60,8 +73,519 @@ fn resolve_api_key(provider: &str, config: &CopilotConfig) -> Result<String, Str
         return Ok(fallback.to_string());
     }
     Err(format!(
-        "No credentials saved for provider '{provider}'. Sign in or save an API key in Settings -> Project & AI."
+        "No credentials saved for provider '{provider}'. Sign in or add an API key in Settings."
     ))
+}
+
+pub fn prettify_model_label(id: &str) -> String {
+    let bare = id.rsplit('/').next().unwrap_or(id);
+    // Strip trailing YYYYMMDD date snapshots such as -20250514
+    let stripped = if bare.len() > 9
+        && bare.as_bytes()[bare.len() - 9] == b'-'
+        && bare[bare.len() - 8..].bytes().all(|b| b.is_ascii_digit())
+    {
+        &bare[..bare.len() - 9]
+    } else {
+        bare
+    };
+
+    let lower = stripped.to_ascii_lowercase();
+    if lower.starts_with("gpt-") {
+        let rest = &stripped[4..];
+        let parts: Vec<String> = rest
+            .split('-')
+            .enumerate()
+            .map(|(i, p)| {
+                if i == 0 {
+                    p.to_string()
+                } else {
+                    capitalize_token(p)
+                }
+            })
+            .collect();
+        return format!("GPT-{}", parts.join("-"));
+    }
+
+    stripped
+        .split('-')
+        .map(capitalize_token)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn capitalize_token(tok: &str) -> String {
+    let lower = tok.to_ascii_lowercase();
+    match lower.as_str() {
+        "ai" | "vl" => lower.to_ascii_uppercase(),
+        _ => {
+            let mut chars = tok.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+            }
+        }
+    }
+}
+
+fn is_chat_capable_openai_id(id: &str) -> bool {
+    let l = id.to_ascii_lowercase();
+    if l.is_empty() {
+        return false;
+    }
+    const EXCLUDE: &[&str] = &[
+        "whisper",
+        "tts",
+        "dall-e",
+        "gpt-image",
+        "embedding",
+        "moderation",
+        "babbage",
+        "davinci",
+        "realtime",
+        "transcribe",
+        "sora",
+        "audio",
+        "search-",
+        "computer-use",
+    ];
+    if EXCLUDE.iter().any(|bad| l.contains(bad)) {
+        return false;
+    }
+    l.starts_with("gpt-")
+        || l.starts_with("o1")
+        || l.starts_with("o3")
+        || l.starts_with("o4")
+        || l.contains("codex")
+}
+
+fn is_vision_openai_id(id: &str) -> bool {
+    let l = id.to_ascii_lowercase();
+    l.contains("gpt-4o")
+        || l.contains("gpt-4.1")
+        || l.contains("gpt-4.5")
+        || l.contains("gpt-5")
+        || l.contains("gpt-6")
+        || l.starts_with("o1")
+        || l.starts_with("o3")
+        || l.starts_with("o4")
+        || l.contains("codex")
+}
+
+fn openai_model_rank(id: &str) -> i32 {
+    let l = id.to_ascii_lowercase();
+    let mut score = if l.contains("gpt-6") {
+        600
+    } else if l.contains("gpt-5.3") {
+        530
+    } else if l.contains("gpt-5.2") {
+        520
+    } else if l.contains("gpt-5.1") {
+        510
+    } else if l.starts_with("gpt-5") {
+        500
+    } else if l.starts_with("gpt-4.1") {
+        410
+    } else if l.starts_with("gpt-4o") {
+        400
+    } else if l.starts_with("o4") {
+        390
+    } else if l.starts_with("o3") {
+        380
+    } else {
+        300
+    };
+
+    if l.contains("codex") {
+        score += 35;
+    }
+    if l.contains("-mini") || l.contains("-nano") {
+        score -= 25;
+    }
+    // Prefer un-dated canonical aliases over pinned -YYYY-MM-DD snapshots
+    if l.len() > 11 && l.as_bytes()[l.len() - 11] == b'-' && l[l.len() - 4..].bytes().all(|b| b.is_ascii_digit()) {
+        score -= 15;
+    }
+    score
+}
+
+pub fn parse_openai_models_response(val: &Value, provider: &str) -> Vec<ModelOption> {
+    let items = val["data"]
+        .as_array()
+        .or_else(|| val["models"].as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut seen = HashSet::new();
+    let mut rows: Vec<(i32, i64, ModelOption)> = Vec::new();
+
+    for item in items {
+        let id = item["id"]
+            .as_str()
+            .or_else(|| item["slug"].as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if !is_chat_capable_openai_id(id) || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let created = item["created"].as_i64().unwrap_or(0);
+        let label = item["display_name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| prettify_model_label(id));
+        let rank = openai_model_rank(id);
+        rows.push((
+            rank,
+            created,
+            ModelOption {
+                id: id.to_string(),
+                label,
+                provider: provider.to_string(),
+                supports_vision: is_vision_openai_id(id),
+                badge: None,
+            },
+        ));
+    }
+
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
+
+    let mut out: Vec<ModelOption> = rows.into_iter().take(40).map(|(_, _, m)| m).collect();
+    if let Some(first) = out.first_mut() {
+        first.badge = Some("Recommended".to_string());
+    }
+    out
+}
+
+pub fn format_api_error(
+    provider: &str,
+    model: &str,
+    status: reqwest::StatusCode,
+    val: &Value,
+) -> String {
+    let raw_msg = val["error"]["message"]
+        .as_str()
+        .or_else(|| val["detail"].as_str())
+        .or_else(|| val["error"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            let s = val.to_string();
+            let mut end = s.len().min(220);
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s[..end].to_string()
+        });
+
+    if is_model_not_found_error(status, val) {
+        return format!(
+            "Model '{model}' is not available on your {provider} account ({raw_msg}). Choose another model in the switcher below."
+        );
+    }
+
+    format!("{provider} HTTP {}: {raw_msg}", status.as_u16())
+}
+
+fn is_model_not_found_error(status: reqwest::StatusCode, val: &Value) -> bool {
+    if status.as_u16() != 400 && status.as_u16() != 404 {
+        return false;
+    }
+    let code = val["error"]["code"].as_str().unwrap_or("");
+    let subreason = val["error"]["subreason"].as_str().unwrap_or("");
+    let msg = val["error"]["message"]
+        .as_str()
+        .or_else(|| val["detail"].as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    code == "model_not_found"
+        || subreason == "model_not_in_accessible_catalog"
+        || (msg.contains("model") && (msg.contains("not supported") || msg.contains("not found")))
+}
+
+pub async fn list_provider_models(
+    provider: &str,
+    base_url: Option<&str>,
+) -> Result<Vec<ModelOption>, String> {
+    let prov = provider.trim().to_ascii_lowercase();
+    let timeout_secs = if prov == "ollama" { 4 } else { 20 };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    match prov.as_str() {
+        "chatgpt" => {
+            let (access_token, account_id) = auth::get_valid_chatgpt_credentials(&client).await?;
+            let base = base_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://api.openai.com/v1");
+            let url = format!("{}/models", base.trim_end_matches('/'));
+            let mut req = client.get(&url).bearer_auth(&access_token);
+            if let Some(aid) = account_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                req = req.header("ChatGPT-Account-Id", aid);
+            }
+            let resp = req.send().await.map_err(|e| format!("ChatGPT models failed: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format_api_error("ChatGPT", "catalog", status, &val));
+            }
+            Ok(parse_openai_models_response(&val, "chatgpt"))
+        }
+        "openai" => {
+            let key = auth::get_provider_api_key("openai")?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "OpenAI API key is not configured.".to_string())?;
+            let base = base_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://api.openai.com/v1");
+            let url = format!("{}/models", base.trim_end_matches('/'));
+            let resp = client
+                .get(&url)
+                .bearer_auth(key.trim())
+                .send()
+                .await
+                .map_err(|e| format!("OpenAI models failed: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format_api_error("OpenAI", "catalog", status, &val));
+            }
+            Ok(parse_openai_models_response(&val, "openai"))
+        }
+        "openrouter" => {
+            let base = base_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://openrouter.ai/api/v1");
+            let url = format!("{}/models", base.trim_end_matches('/'));
+            let mut req = client.get(&url);
+            if let Ok(Some(key)) = auth::get_provider_api_key("openrouter") {
+                if !key.trim().is_empty() {
+                    req = req.bearer_auth(key.trim());
+                }
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("OpenRouter models failed: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format_api_error("OpenRouter", "catalog", status, &val));
+            }
+            let items = val["data"].as_array().cloned().unwrap_or_default();
+            let mut scored: Vec<(i32, ModelOption)> = Vec::new();
+            for item in items {
+                let id = item["id"].as_str().map(str::trim).unwrap_or("");
+                if id.is_empty() {
+                    continue;
+                }
+                let l = id.to_ascii_lowercase();
+                let is_free = item["pricing"]["prompt"]
+                    .as_str()
+                    .is_some_and(|p| p == "0" || p == "0.0")
+                    || l.ends_with(":free");
+                let has_vision = item["architecture"]["input_modalities"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|m| m.as_str() == Some("image")));
+                let mut priority = if l.starts_with("google/gemini-2.5")
+                    || l.starts_with("anthropic/claude-sonnet-4")
+                    || l.starts_with("openai/gpt-5")
+                    || l.starts_with("openai/gpt-4.1")
+                    || l.starts_with("openai/gpt-4o")
+                {
+                    300
+                } else if l.starts_with("google/")
+                    || l.starts_with("anthropic/")
+                    || l.starts_with("openai/")
+                {
+                    200
+                } else if is_free {
+                    150
+                } else {
+                    50
+                };
+                if has_vision {
+                    priority += 25;
+                }
+                if is_free {
+                    priority += 10;
+                }
+                let raw_name = item["name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| prettify_model_label(id));
+                scored.push((
+                    priority,
+                    ModelOption {
+                        id: id.to_string(),
+                        label: raw_name,
+                        provider: "openrouter".to_string(),
+                        supports_vision: has_vision,
+                        badge: if is_free {
+                            Some("Free".to_string())
+                        } else {
+                            None
+                        },
+                    },
+                ));
+            }
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+            Ok(scored.into_iter().take(80).map(|(_, m)| m).collect())
+        }
+        "gemini" => {
+            let key = auth::get_provider_api_key("gemini")?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Gemini API key is not configured.".to_string())?;
+            let base = base_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://generativelanguage.googleapis.com/v1beta");
+            let url = format!("{}/models?key={}", base.trim_end_matches('/'), key.trim());
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Gemini models failed: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format_api_error("Gemini", "catalog", status, &val));
+            }
+            let items = val["models"].as_array().cloned().unwrap_or_default();
+            let mut list: Vec<ModelOption> = items
+                .into_iter()
+                .filter_map(|item| {
+                    let full_name = item["name"].as_str()?;
+                    let id = full_name.strip_prefix("models/").unwrap_or(full_name);
+                    if !id.to_ascii_lowercase().starts_with("gemini") {
+                        return None;
+                    }
+                    let supports_chat = item["supportedGenerationMethods"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|m| m.as_str() == Some("generateContent")));
+                    if !supports_chat {
+                        return None;
+                    }
+                    let label = item["displayName"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| prettify_model_label(id));
+                    Some(ModelOption {
+                        id: id.to_string(),
+                        label,
+                        provider: "gemini".to_string(),
+                        supports_vision: true,
+                        badge: None,
+                    })
+                })
+                .collect();
+            list.sort_by(|a, b| b.id.cmp(&a.id));
+            if let Some(first) = list.first_mut() {
+                first.badge = Some("Recommended".to_string());
+            }
+            Ok(list.into_iter().take(30).collect())
+        }
+        "claude" | "anthropic" => {
+            let key = auth::get_provider_api_key("claude")?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Claude API key is not configured.".to_string())?;
+            let url = "https://api.anthropic.com/v1/models";
+            let resp = client
+                .get(url)
+                .header("x-api-key", key.trim())
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await
+                .map_err(|e| format!("Claude models failed: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format_api_error("Claude", "catalog", status, &val));
+            }
+            let items = val["data"].as_array().cloned().unwrap_or_default();
+            let mut list: Vec<ModelOption> = items
+                .into_iter()
+                .filter_map(|item| {
+                    let id = item["id"].as_str()?.trim().to_string();
+                    let label = item["display_name"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| prettify_model_label(&id));
+                    Some(ModelOption {
+                        id,
+                        label,
+                        provider: "claude".to_string(),
+                        supports_vision: true,
+                        badge: None,
+                    })
+                })
+                .collect();
+            if let Some(first) = list.first_mut() {
+                first.badge = Some("Recommended".to_string());
+            }
+            Ok(list)
+        }
+        "ollama" => {
+            let base = base_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("http://127.0.0.1:11434");
+            let url = format!("{}/api/tags", base.trim_end_matches('/'));
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Ollama unreachable: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format_api_error("Ollama", "tags", status, &val));
+            }
+            let items = val["models"].as_array().cloned().unwrap_or_default();
+            let list: Vec<ModelOption> = items
+                .into_iter()
+                .filter_map(|item| {
+                    let name = item["name"].as_str()?.trim().to_string();
+                    let l = name.to_ascii_lowercase();
+                    let vision = l.contains("vision")
+                        || l.contains("-vl")
+                        || l.contains("llava")
+                        || l.contains("gemma3")
+                        || l.contains("gemma4")
+                        || l.contains("llama4")
+                        || l.contains("pixtral")
+                        || l.contains("minicpm-v")
+                        || l.contains("mistral-small3");
+                    Some(ModelOption {
+                        label: name.clone(),
+                        id: name,
+                        provider: "ollama".to_string(),
+                        supports_vision: vision,
+                        badge: Some("Local".to_string()),
+                    })
+                })
+                .collect();
+            Ok(list)
+        }
+        other => Err(format!("Unsupported provider '{other}'")),
+    }
 }
 
 pub fn build_user_text_with_extracted(m: &CopilotMessage) -> String {
@@ -71,7 +595,12 @@ pub fn build_user_text_with_extracted(m: &CopilotMessage) -> String {
         parts.push(trimmed.to_string());
     }
     for att in &m.attachments {
-        if let Some(txt) = att.extracted_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(txt) = att
+            .extracted_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             parts.push(format!("[Extracted PDF text — {}]:\n{}", att.name, txt));
         }
     }
@@ -179,10 +708,20 @@ pub async fn run_copilot_chat(
     match provider.as_str() {
         "chatgpt" => {
             let (access_token, account_id) = auth::get_valid_chatgpt_credentials(&client).await?;
-            run_openai_responses(
+            let initial_model = if config.model.trim().is_empty() {
+                match list_provider_models("chatgpt", config.base_url.as_deref()).await {
+                    Ok(list) if !list.is_empty() => list[0].id.clone(),
+                    _ => "gpt-5.3-codex".to_string(),
+                }
+            } else {
+                config.model.trim().to_string()
+            };
+
+            match run_openai_responses(
                 &client,
                 engine,
                 &config,
+                &initial_model,
                 &access_token,
                 account_id.as_deref(),
                 &workspace_ctx,
@@ -191,6 +730,37 @@ pub async fn run_copilot_chat(
                 &mut all_tool_logs,
             )
             .await
+            {
+                Ok(resp) => Ok(resp),
+                Err((true, first_err)) => {
+                    // Model wasn't in the account's accessible catalog; try 1 live catalog fallback
+                    if let Ok(catalog) =
+                        list_provider_models("chatgpt", config.base_url.as_deref()).await
+                    {
+                        if let Some(alt) = catalog.into_iter().find(|m| m.id != initial_model) {
+                            let mut retry_logs = Vec::new();
+                            if let Ok(resp) = run_openai_responses(
+                                &client,
+                                engine,
+                                &config,
+                                &alt.id,
+                                &access_token,
+                                account_id.as_deref(),
+                                &workspace_ctx,
+                                &messages,
+                                &tools,
+                                &mut retry_logs,
+                            )
+                            .await
+                            {
+                                return Ok(resp);
+                            }
+                        }
+                    }
+                    Err(first_err)
+                }
+                Err((false, err)) => Err(err),
+            }
         }
         "openrouter" => {
             let api_key = resolve_api_key("openrouter", &config)?;
@@ -201,6 +771,7 @@ pub async fn run_copilot_chat(
                 &api_key,
                 "https://openrouter.ai/api/v1",
                 "google/gemini-2.5-flash",
+                "OpenRouter",
                 Some(("https://github.com/CaptainSchumi95/nodus", "Nodus")),
                 &workspace_ctx,
                 &messages,
@@ -258,6 +829,7 @@ pub async fn run_copilot_chat(
                 &api_key,
                 "https://api.openai.com/v1",
                 "gpt-4o-mini",
+                "OpenAI",
                 None,
                 &workspace_ctx,
                 &messages,
@@ -355,7 +927,7 @@ async fn run_gemini(
         let status = resp.status();
         let val: Value = resp.json().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
-            return Err(format!("Gemini HTTP {status}: {val}"));
+            return Err(format_api_error("Gemini", model, status, &val));
         }
 
         let parts = val["candidates"][0]["content"]["parts"]
@@ -383,6 +955,7 @@ async fn run_gemini(
             return Ok(CopilotResponse {
                 reply: text_parts.join("\n"),
                 tool_calls: logs.clone(),
+                used_model: Some(model.to_string()),
             });
         }
 
@@ -402,6 +975,7 @@ async fn run_gemini(
     Ok(CopilotResponse {
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
+        used_model: Some(model.to_string()),
     })
 }
 
@@ -488,7 +1062,7 @@ async fn run_claude(
         let status = resp.status();
         let val: Value = resp.json().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
-            return Err(format!("Claude HTTP {status}: {val}"));
+            return Err(format_api_error("Claude", model, status, &val));
         }
 
         let content = val["content"].as_array().cloned().unwrap_or_default();
@@ -520,6 +1094,7 @@ async fn run_claude(
             return Ok(CopilotResponse {
                 reply: text_parts.join("\n"),
                 tool_calls: logs.clone(),
+                used_model: Some(model.to_string()),
             });
         }
 
@@ -541,6 +1116,7 @@ async fn run_claude(
     Ok(CopilotResponse {
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
+        used_model: Some(model.to_string()),
     })
 }
 
@@ -552,6 +1128,7 @@ async fn run_openai_compatible(
     api_key: &str,
     default_base_url: &str,
     default_model: &str,
+    provider_label: &str,
     openrouter_headers: Option<(&str, &str)>,
     system_prompt: &str,
     messages: &[CopilotMessage],
@@ -628,11 +1205,11 @@ async fn run_openai_compatible(
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("LLM request failed: {e}"))?;
+            .map_err(|e| format!("{provider_label} request failed: {e}"))?;
         let status = resp.status();
         let val: Value = resp.json().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
-            return Err(format!("LLM HTTP {status}: {val}"));
+            return Err(format_api_error(provider_label, model, status, &val));
         }
 
         let msg = val["choices"][0]["message"].clone();
@@ -643,6 +1220,7 @@ async fn run_openai_compatible(
             return Ok(CopilotResponse {
                 reply: msg["content"].as_str().unwrap_or("").to_string(),
                 tool_calls: logs.clone(),
+                used_model: Some(model.to_string()),
             });
         }
 
@@ -672,6 +1250,7 @@ async fn run_openai_compatible(
     Ok(CopilotResponse {
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
+        used_model: Some(model.to_string()),
     })
 }
 
@@ -680,18 +1259,14 @@ async fn run_openai_responses(
     client: &reqwest::Client,
     engine: &SharedEngine,
     config: &CopilotConfig,
+    model: &str,
     access_token: &str,
     account_id: Option<&str>,
     system_prompt: &str,
     messages: &[CopilotMessage],
     tools: &[Value],
     logs: &mut Vec<ExecutedToolLog>,
-) -> Result<CopilotResponse, String> {
-    let model = if config.model.trim().is_empty() {
-        "gpt-5.4"
-    } else {
-        config.model.trim()
-    };
+) -> std::result::Result<CopilotResponse, (bool, String)> {
     let base = config
         .base_url
         .as_deref()
@@ -713,7 +1288,7 @@ async fn run_openai_responses(
 
     let mut input_items = build_responses_input(messages);
 
-    for _turn in 0..MAX_TOOL_TURNS {
+    for turn in 0..MAX_TOOL_TURNS {
         let body = json!({
             "model": model,
             "instructions": system_prompt,
@@ -729,11 +1304,12 @@ async fn run_openai_responses(
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("ChatGPT Responses request failed: {e}"))?;
+            .map_err(|e| (false, format!("ChatGPT request failed: {e}")))?;
         let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let val: Value = resp.json().await.map_err(|e| (false, e.to_string()))?;
         if !status.is_success() {
-            return Err(format!("ChatGPT Responses HTTP {status}: {val}"));
+            let can_retry = turn == 0 && is_model_not_found_error(status, &val);
+            return Err((can_retry, format_api_error("ChatGPT", model, status, &val)));
         }
 
         let output_arr = val["output"].as_array().cloned().unwrap_or_default();
@@ -782,6 +1358,7 @@ async fn run_openai_responses(
             return Ok(CopilotResponse {
                 reply,
                 tool_calls: logs.clone(),
+                used_model: Some(model.to_string()),
             });
         }
 
@@ -813,6 +1390,7 @@ async fn run_openai_responses(
     Ok(CopilotResponse {
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
+        used_model: Some(model.to_string()),
     })
 }
 
@@ -892,7 +1470,7 @@ async fn run_ollama(
         let status = resp.status();
         let val: Value = resp.json().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
-            return Err(format!("Ollama HTTP {status}: {val}"));
+            return Err(format_api_error("Ollama", model, status, &val));
         }
 
         let msg = val["message"].clone();
@@ -902,6 +1480,7 @@ async fn run_ollama(
             return Ok(CopilotResponse {
                 reply: msg["content"].as_str().unwrap_or("").to_string(),
                 tool_calls: logs.clone(),
+                used_model: Some(model.to_string()),
             });
         }
 
@@ -922,6 +1501,7 @@ async fn run_ollama(
     Ok(CopilotResponse {
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
+        used_model: Some(model.to_string()),
     })
 }
 
@@ -985,6 +1565,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prettifies_common_model_ids() {
+        assert_eq!(prettify_model_label("gpt-5.3-codex"), "GPT-5.3-Codex");
+        assert_eq!(prettify_model_label("gpt-4o-mini"), "GPT-4o-Mini");
+        assert_eq!(
+            prettify_model_label("google/gemini-2.5-flash"),
+            "Gemini 2.5 Flash"
+        );
+        assert_eq!(
+            prettify_model_label("claude-sonnet-4-20250514"),
+            "Claude Sonnet 4"
+        );
+    }
+
+    #[test]
+    fn parse_openai_models_filters_non_chat_and_ranks_newest_first() {
+        let payload = json!({
+            "data": [
+                { "id": "whisper-1", "created": 9999999 },
+                { "id": "text-embedding-3-large", "created": 9999999 },
+                { "id": "gpt-4o-mini", "created": 1700000 },
+                { "id": "gpt-5.3-codex", "created": 1750000 }
+            ]
+        });
+        let parsed = parse_openai_models_response(&payload, "chatgpt");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "gpt-5.3-codex");
+        assert_eq!(parsed[0].badge.as_deref(), Some("Recommended"));
+        assert!(parsed[0].supports_vision);
+        assert_eq!(parsed[1].id, "gpt-4o-mini");
+    }
+
+    #[test]
+    fn format_api_error_gives_concise_model_catalog_message() {
+        let body = json!({
+            "detail": "The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account.",
+            "error": {
+                "code": "model_not_found",
+                "message": "The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account.",
+                "subreason": "model_not_in_accessible_catalog"
+            }
+        });
+        let msg = format_api_error("ChatGPT", "gpt-5.4", reqwest::StatusCode::BAD_REQUEST, &body);
+        assert!(msg.contains("not available on your ChatGPT account"));
+        assert!(msg.contains("Choose another model"));
+        assert!(!msg.contains("model_not_in_accessible_catalog"));
+    }
+
+    #[test]
     fn extracted_pdf_text_and_responses_input_are_formatted() {
         let msgs = vec![
             CopilotMessage {
@@ -1014,7 +1642,10 @@ mod tests {
         assert_eq!(items[0]["role"], "user");
         assert_eq!(items[0]["content"][0]["type"], "input_text");
         assert_eq!(items[0]["content"][1]["type"], "input_image");
-        assert_eq!(items[0]["content"][1]["image_url"], "data:image/png;base64,AAAA");
+        assert_eq!(
+            items[0]["content"][1]["image_url"],
+            "data:image/png;base64,AAAA"
+        );
         assert_eq!(items[1]["role"], "assistant");
         assert_eq!(items[1]["content"][0]["type"], "output_text");
     }
