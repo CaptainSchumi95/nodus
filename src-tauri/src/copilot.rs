@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use nodus_core::command::ActorTag;
 use nodus_mcp::tools::{execute_batch_calls, tool_definitions, ToolCallItem};
@@ -47,12 +48,351 @@ pub struct ExecutedToolLog {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub total_tokens: u64,
+}
+
+impl TokenUsage {
+    fn add_assign(&mut self, other: &TokenUsage) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cached_tokens = self.cached_tokens.saturating_add(other.cached_tokens);
+        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.total_tokens == 0 && self.input_tokens == 0 && self.output_tokens == 0
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanStep {
+    pub title: String,
+    pub status: String, // "pending" | "in_progress" | "done" | "failed"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopilotStatusEvent {
+    pub phase: String, // "thinking" | "streaming" | "text_delta" | "progress" | "note" | "tool" | "done"
+    pub turn: usize,
+    pub detail: String,
+    pub tool_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<PlanStep>>,
+}
+
+pub type StatusCallback = Arc<dyn Fn(CopilotStatusEvent) + Send + Sync>;
+
+fn emit_status_full(cb: &Option<StatusCallback>, ev: CopilotStatusEvent) {
+    if let Some(f) = cb {
+        f(ev);
+    }
+}
+
+fn emit_status(
+    cb: &Option<StatusCallback>,
+    phase: &str,
+    turn: usize,
+    detail: impl Into<String>,
+    tool_count: usize,
+) {
+    emit_status_full(
+        cb,
+        CopilotStatusEvent {
+            phase: phase.to_string(),
+            turn,
+            detail: detail.into(),
+            tool_count,
+            focus: None,
+            note: None,
+            steps: None,
+        },
+    );
+}
+
+fn format_tool_batch_hint(items: &[ToolCallItem]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let first = &items[0];
+    if items.len() == 1 {
+        if first.name == "batch_tools" {
+            if let Some(cnt) = first.arguments.get("calls").and_then(|v| v.as_array()).map(|a| a.len()) {
+                return format!("batch_tools ({cnt})");
+            }
+        }
+        first.name.clone()
+    } else {
+        format!("{} (+{})", first.name, items.len() - 1)
+    }
+}
+
+fn report_progress_tool_def() -> Value {
+    json!({
+        "name": "report_progress",
+        "description": "Reports live plan steps, current focus, and a concise note to the user during multi-step tasks. Always call this in parallel with modeling tool calls (never in an empty turn by itself).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "focus": { "type": "string", "description": "Short present-participle phrase describing what you are doing right now." },
+                "note": { "type": "string", "description": "Optional brief 1-sentence explanation of what was done and what comes next." },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": { "type": "string" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "done", "failed"] }
+                        },
+                        "required": ["title", "status"]
+                    }
+                }
+            }
+        }
+    })
+}
+
+pub fn parse_report_progress_args(args: &Value) -> (Option<String>, Option<String>, Option<Vec<PlanStep>>) {
+    let focus = args
+        .get("focus")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let note = args
+        .get("note")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let steps = args
+        .get("steps")
+        .and_then(|v| serde_json::from_value::<Vec<PlanStep>>(v.clone()).ok())
+        .map(|list| {
+            list.into_iter()
+                .filter(|s| !s.title.trim().is_empty())
+                .take(10)
+                .collect::<Vec<_>>()
+        });
+    (focus, note, steps)
+}
+
+async fn execute_agent_turn_calls(
+    engine: &SharedEngine,
+    items: &[ToolCallItem],
+    logs: &mut Vec<ExecutedToolLog>,
+    on_status: &Option<StatusCallback>,
+    turn: usize,
+) -> Vec<Value> {
+    let mut real_indices = Vec::new();
+    let mut real_items = Vec::new();
+    let mut out = vec![json!({ "ok": true }); items.len()];
+
+    for (idx, item) in items.iter().enumerate() {
+        if item.name == "report_progress" {
+            let (focus, note, steps) = parse_report_progress_args(&item.arguments);
+            emit_status_full(
+                on_status,
+                CopilotStatusEvent {
+                    phase: "progress".to_string(),
+                    turn,
+                    detail: focus.clone().unwrap_or_default(),
+                    tool_count: logs.len(),
+                    focus,
+                    note,
+                    steps,
+                },
+            );
+        } else {
+            real_indices.push(idx);
+            real_items.push(item.clone());
+        }
+    }
+
+    if !real_items.is_empty() {
+        emit_status(
+            on_status,
+            "tool",
+            turn,
+            format_tool_batch_hint(&real_items),
+            logs.len(),
+        );
+        let batch_res = execute_batch_with_logs(engine, "NodusBot turn", &real_items, logs).await;
+        for (orig_idx, res) in real_indices.into_iter().zip(batch_res) {
+            out[orig_idx] = res;
+        }
+    }
+
+    out
+}
+
+pub fn compact_tool_result_for_llm(tool_name: &str, val: &Value) -> Value {
+    if val.get("error").is_some() {
+        return val.clone();
+    }
+    match tool_name {
+        "batch_tools" => {
+            let count = val.get("count").cloned().unwrap_or(json!(0));
+            let mut extra = Vec::new();
+            if let Some(arr) = val.get("results").and_then(|v| v.as_array()) {
+                for r in arr {
+                    if let Some(diags) = r.get("diagnostics") {
+                        extra.push(compact_tool_result_for_llm("run_linter", &json!({
+                            "count": r.get("count").cloned().unwrap_or(json!(0)),
+                            "diagnostics": diags
+                        })));
+                    } else if let (Some(id), Some(name)) = (r.get("diagram_id"), r.get("name")) {
+                        extra.push(json!({ "diagram_id": id, "name": name }));
+                    }
+                }
+            }
+            if extra.is_empty() {
+                json!({ "ok": true, "count": count })
+            } else {
+                json!({ "ok": true, "count": count, "notes": extra })
+            }
+        }
+        "create_diagram" => {
+            json!({
+                "ok": true,
+                "id": val.get("diagram_id").cloned().unwrap_or(Value::Null),
+                "name": val.get("name").cloned().unwrap_or(Value::Null)
+            })
+        }
+        "create_class"
+        | "create_bpmn_node"
+        | "create_use_case_node"
+        | "create_ep_process"
+        | "create_note"
+        | "create_sequence_flow"
+        | "connect_nodes"
+        | "add_class_member"
+        | "update_class_members"
+        | "auto_layout"
+        | "apply_dsl"
+        | "apply_quick_fix" => {
+            if let Some(name) = val.get("name").and_then(|v| v.as_str()) {
+                json!({ "ok": true, "name": name })
+            } else {
+                json!({ "ok": true })
+            }
+        }
+        "run_linter" => {
+            let count = val.get("count").cloned().unwrap_or(json!(0));
+            let issues: Vec<Value> = val
+                .get("diagnostics")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(25)
+                        .map(|d| {
+                            json!({
+                                "code": d["code"],
+                                "sev": d["severity"],
+                                "msg": d["message"]
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({ "count": count, "issues": issues })
+        }
+        _ => val.clone(),
+    }
+}
+
+pub fn extract_responses_usage(val: &Value) -> TokenUsage {
+    let u = &val["usage"];
+    let input = u["input_tokens"].as_u64().unwrap_or(0);
+    let output = u["output_tokens"].as_u64().unwrap_or(0);
+    let total = u["total_tokens"]
+        .as_u64()
+        .unwrap_or_else(|| input.saturating_add(output));
+    let cached = u["input_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: cached,
+        total_tokens: total,
+    }
+}
+
+fn extract_chat_completions_usage(val: &Value) -> TokenUsage {
+    let u = &val["usage"];
+    let input = u["prompt_tokens"].as_u64().unwrap_or(0);
+    let output = u["completion_tokens"].as_u64().unwrap_or(0);
+    let total = u["total_tokens"]
+        .as_u64()
+        .unwrap_or_else(|| input.saturating_add(output));
+    let cached = u["prompt_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: cached,
+        total_tokens: total,
+    }
+}
+
+fn extract_claude_usage(val: &Value) -> TokenUsage {
+    let u = &val["usage"];
+    let input = u["input_tokens"].as_u64().unwrap_or(0);
+    let output = u["output_tokens"].as_u64().unwrap_or(0);
+    let cached = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+    TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: cached,
+        total_tokens: input.saturating_add(output),
+    }
+}
+
+fn extract_gemini_usage(val: &Value) -> TokenUsage {
+    let u = &val["usageMetadata"];
+    let input = u["promptTokenCount"].as_u64().unwrap_or(0);
+    let output = u["candidatesTokenCount"].as_u64().unwrap_or(0);
+    let cached = u["cachedContentTokenCount"].as_u64().unwrap_or(0);
+    let total = u["totalTokenCount"]
+        .as_u64()
+        .unwrap_or_else(|| input.saturating_add(output));
+    TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: cached,
+        total_tokens: total,
+    }
+}
+
+fn extract_ollama_usage(val: &Value) -> TokenUsage {
+    let input = val["prompt_eval_count"].as_u64().unwrap_or(0);
+    let output = val["eval_count"].as_u64().unwrap_or(0);
+    TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: 0,
+        total_tokens: input.saturating_add(output),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopilotResponse {
     pub reply: String,
     pub tool_calls: Vec<ExecutedToolLog>,
     #[serde(default)]
     pub used_model: Option<String>,
+    #[serde(default)]
+    pub usage: Option<TokenUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -683,6 +1023,7 @@ pub async fn run_copilot_chat(
     config: CopilotConfig,
     messages: Vec<CopilotMessage>,
     active_diagram_name: Option<String>,
+    on_status: Option<StatusCallback>,
 ) -> Result<CopilotResponse, String> {
     let provider = config.provider.trim().to_lowercase();
     let has_attachments = messages.iter().any(|m| !m.attachments.is_empty());
@@ -698,7 +1039,7 @@ pub async fn run_copilot_chat(
         let els: Vec<String> = p
             .elements
             .values()
-            .take(50)
+            .take(35)
             .map(|e| format!("{} [{}]", e.name, e.kind.label()))
             .collect();
         let diag_label = active_diagram_name
@@ -706,9 +1047,12 @@ pub async fn run_copilot_chat(
             .unwrap_or("NONE (empty workspace — call create_diagram first)");
 
         let mut prompt = format!(
-            "You are Nodus AI Co-Pilot, an elite software & business architecture modeling agent. \
-             Active project: '{}'. Diagrams: [{}]. Active diagram: {}. Existing elements: [{}]. \
-             Use the provided MCP tools to inspect and modify the live model cleanly. When creating classes or nodes, place them on the active diagram when relevant and avoid overlapping existing nodes.",
+            "You are NodusBot, an elite software & business architecture modeling agent. \
+             Project: '{}'. Diagrams: [{}]. Active: {}. Elements: [{}]. \
+             RESPONSE STYLE: Format explanations in crisp Markdown (headings, nested bullet/numbered lists, bold key terms, tables for comparisons, fenced code blocks). \
+             LIVE PROGRESS: On multi-step modeling or PDF/image import tasks, call `report_progress` in PARALLEL alongside `batch_tools` (never waste an extra turn solely on `report_progress`) with 2-6 short checklist steps in the user's language, updating statuses as phases finish, plus a 1-sentence note explaining what you are doing and what comes next. For simple Q&A, answer directly without `report_progress`. \
+             EFFICIENCY: The workspace summary above is current — do not call `get_workspace` unnecessarily. \
+             Emit ALL elements, relations, `auto_layout`, and `run_linter` inside ONE `batch_tools` call (1-2 turns total). Call `get_diagram` with `compact: true` when inspecting.",
             p.name,
             diags.join(", "),
             diag_label,
@@ -717,13 +1061,12 @@ pub async fn run_copilot_chat(
 
         if has_attachments {
             prompt.push_str(
-                "\n\nMODELIO / PDF / IMAGE RECONSTRUCTION RULES:\
-                 1. The user attached diagram image(s) and/or PDF pages (plus extracted PDF text when selectable). Trust extracted PDF text for exact spelling, diacritics, parameter types, and guards, and use the visual image for topology, pools/lanes, gateways, arrowheads, and containment.\
-                 2. If there is no active diagram or the user asks for a separate diagram, call `create_diagram` first with the appropriate kind (`bpmn`, `class`, `use_case`, `sequence`, or `eriksson_penker`).\
-                 3. For BPMN 2.0 diagrams: create Pools first, then Swimlanes inside Pools (passing `lane`), then Events/Tasks/Gateways/DataStores (passing `lane`, and `attached_to` for boundary events), then `connect_nodes` with `sequence_flow` (including `guard`), `message_flow`, or `data_association`.\
-                 4. For UML Class / Use Case / Sequence / Eriksson-Penker: preserve stereotypes, visibility (`+`/`-`/`#`), attribute/operation signatures, multiplicities, fragments, and callout annotations using `create_note`.\
-                 5. Always finish structural imports by calling `auto_layout` on the created/updated diagram and `run_linter` to verify quality. Keep all labels verbatim in their original language (do not translate Slovak/Czech/English labels unless asked). If part of the image is blurry or ambiguous, reconstruct what is clear and note the uncertainty in your final reply.\
-                 6. Each turn's tool batch executes atomically: if an error is returned, inspect arguments and retry cleanly."
+                "\n\nMODELIO / PDF / IMAGE RULES:\
+                 1. Use extracted PDF text for exact spelling/diacritics/guards, and images for topology, lanes, gateways, and arrowheads.\
+                 2. Call `create_diagram` first if no active diagram matches.\
+                 3. For BPMN: Pools first, Swimlanes inside Pools (`lane`), Events/Tasks/Gateways/DataStores (`lane`, `attached_to` for boundary), then `connect_nodes` (`sequence_flow` with `guard`, `message_flow`, `data_association`).\
+                 4. For Class/UseCase/Sequence/EP: keep stereotypes, visibility (`+`/`-`/`#`), multiplicities, fragments, and `create_note`.\
+                 5. Finish with `auto_layout` + `run_linter` in the same `batch_tools` call; keep all labels verbatim in their original language. Note any blurry parts briefly."
             );
         }
         prompt
@@ -736,9 +1079,13 @@ pub async fn run_copilot_chat(
         .map_err(|e| e.to_string())?;
 
     let mut all_tool_logs = Vec::new();
-    let tools = tool_definitions();
+    let mut tools: Vec<Value> = tool_definitions()
+        .into_iter()
+        .filter(|t| t["name"].as_str() != Some("export_svg"))
+        .collect();
+    tools.push(report_progress_tool_def());
 
-    match provider.as_str() {
+    let result = match provider.as_str() {
         "chatgpt" => {
             let (access_token, account_id) = auth::get_valid_chatgpt_credentials(&client).await?;
             let initial_model = if config.model.trim().is_empty() {
@@ -761,12 +1108,14 @@ pub async fn run_copilot_chat(
                 &messages,
                 &tools,
                 &mut all_tool_logs,
+                &on_status,
             )
             .await
             {
                 Ok(resp) => Ok(resp),
                 Err((true, first_err)) => {
                     // Model wasn't in the account's accessible catalog; try 1 live catalog fallback
+                    let mut fallback_resp: Option<CopilotResponse> = None;
                     if let Ok(catalog) =
                         list_provider_models("chatgpt", config.base_url.as_deref()).await
                     {
@@ -783,14 +1132,16 @@ pub async fn run_copilot_chat(
                                 &messages,
                                 &tools,
                                 &mut retry_logs,
+                                &on_status,
                             )
                             .await
                             {
-                                return Ok(resp);
+                                all_tool_logs = retry_logs;
+                                fallback_resp = Some(resp);
                             }
                         }
                     }
-                    Err(first_err)
+                    fallback_resp.ok_or(first_err)
                 }
                 Err((false, err)) => Err(err),
             }
@@ -810,6 +1161,7 @@ pub async fn run_copilot_chat(
                 &messages,
                 &tools,
                 &mut all_tool_logs,
+                &on_status,
             )
             .await
         }
@@ -824,6 +1176,7 @@ pub async fn run_copilot_chat(
                 &messages,
                 &tools,
                 &mut all_tool_logs,
+                &on_status,
             )
             .await
         }
@@ -838,6 +1191,7 @@ pub async fn run_copilot_chat(
                 &messages,
                 &tools,
                 &mut all_tool_logs,
+                &on_status,
             )
             .await
         }
@@ -850,6 +1204,7 @@ pub async fn run_copilot_chat(
                 &messages,
                 &tools,
                 &mut all_tool_logs,
+                &on_status,
             )
             .await
         }
@@ -868,10 +1223,13 @@ pub async fn run_copilot_chat(
                 &messages,
                 &tools,
                 &mut all_tool_logs,
+                &on_status,
             )
             .await
         }
-    }
+    };
+    emit_status(&on_status, "done", 0, "", all_tool_logs.len());
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -884,7 +1242,9 @@ async fn run_gemini(
     messages: &[CopilotMessage],
     tools: &[Value],
     logs: &mut Vec<ExecutedToolLog>,
+    on_status: &Option<StatusCallback>,
 ) -> Result<CopilotResponse, String> {
+    let mut total_usage = TokenUsage::default();
     let model = if config.model.trim().is_empty() {
         "gemini-2.5-flash"
     } else {
@@ -945,7 +1305,8 @@ async fn run_gemini(
         })
         .collect();
 
-    for _turn in 0..MAX_TOOL_TURNS {
+    for turn in 0..MAX_TOOL_TURNS {
+        emit_status(on_status, "thinking", turn + 1, "", logs.len());
         let body = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
@@ -961,6 +1322,7 @@ async fn run_gemini(
         if !status.is_success() {
             return Err(format_api_error("Gemini", model, status, &val));
         }
+        total_usage.add_assign(&extract_gemini_usage(&val));
 
         let parts = val["candidates"][0]["content"]["parts"]
             .as_array()
@@ -988,16 +1350,35 @@ async fn run_gemini(
                 reply: text_parts.join("\n"),
                 tool_calls: logs.clone(),
                 used_model: Some(model.to_string()),
+                usage: if total_usage.is_empty() { None } else { Some(total_usage) },
             });
         }
 
-        let batch_res = execute_batch_with_logs(engine, "AI Co-Pilot turn", &call_items, logs).await;
+        let note_text = text_parts.join("\n").trim().to_string();
+        if !note_text.is_empty() {
+            emit_status_full(
+                on_status,
+                CopilotStatusEvent {
+                    phase: "note".to_string(),
+                    turn: turn + 1,
+                    detail: String::new(),
+                    tool_count: logs.len(),
+                    focus: None,
+                    note: Some(note_text),
+                    steps: None,
+                },
+            );
+        }
+
+        let batch_res =
+            execute_agent_turn_calls(engine, &call_items, logs, on_status, turn + 1).await;
         let mut resp_parts = Vec::new();
         for (item, res_val) in call_items.iter().zip(batch_res) {
+            let compact = compact_tool_result_for_llm(&item.name, &res_val);
             resp_parts.push(json!({
                 "functionResponse": {
                     "name": item.name,
-                    "response": res_val
+                    "response": compact
                 }
             }));
         }
@@ -1008,6 +1389,7 @@ async fn run_gemini(
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
         used_model: Some(model.to_string()),
+        usage: if total_usage.is_empty() { None } else { Some(total_usage) },
     })
 }
 
@@ -1021,7 +1403,9 @@ async fn run_claude(
     messages: &[CopilotMessage],
     tools: &[Value],
     logs: &mut Vec<ExecutedToolLog>,
+    on_status: &Option<StatusCallback>,
 ) -> Result<CopilotResponse, String> {
+    let mut total_usage = TokenUsage::default();
     let model = if config.model.trim().is_empty() {
         "claude-sonnet-4-20250514"
     } else {
@@ -1075,7 +1459,8 @@ async fn run_claude(
         })
         .collect();
 
-    for _turn in 0..MAX_TOOL_TURNS {
+    for turn in 0..MAX_TOOL_TURNS {
+        emit_status(on_status, "thinking", turn + 1, "", logs.len());
         let body = json!({
             "model": model,
             "max_tokens": 8192,
@@ -1095,6 +1480,7 @@ async fn run_claude(
         if !status.is_success() {
             return Err(format_api_error("Claude", model, status, &val));
         }
+        total_usage.add_assign(&extract_claude_usage(&val));
 
         let content = val["content"].as_array().cloned().unwrap_or_default();
         conv.push(json!({ "role": "assistant", "content": content }));
@@ -1126,18 +1512,37 @@ async fn run_claude(
                 reply: text_parts.join("\n"),
                 tool_calls: logs.clone(),
                 used_model: Some(model.to_string()),
+                usage: if total_usage.is_empty() { None } else { Some(total_usage) },
             });
         }
 
-        let batch_res = execute_batch_with_logs(engine, "AI Co-Pilot turn", &call_items, logs).await;
+        let note_text = text_parts.join("\n").trim().to_string();
+        if !note_text.is_empty() {
+            emit_status_full(
+                on_status,
+                CopilotStatusEvent {
+                    phase: "note".to_string(),
+                    turn: turn + 1,
+                    detail: String::new(),
+                    tool_count: logs.len(),
+                    focus: None,
+                    note: Some(note_text),
+                    steps: None,
+                },
+            );
+        }
+
+        let batch_res =
+            execute_agent_turn_calls(engine, &call_items, logs, on_status, turn + 1).await;
         let tool_results: Vec<Value> = call_ids
             .into_iter()
-            .zip(batch_res)
-            .map(|(cid, res)| {
+            .zip(call_items.iter().zip(batch_res))
+            .map(|(cid, (item, res))| {
+                let compact = compact_tool_result_for_llm(&item.name, &res);
                 json!({
                     "type": "tool_result",
                     "tool_use_id": cid,
-                    "content": res.to_string()
+                    "content": compact.to_string()
                 })
             })
             .collect();
@@ -1148,6 +1553,7 @@ async fn run_claude(
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
         used_model: Some(model.to_string()),
+        usage: if total_usage.is_empty() { None } else { Some(total_usage) },
     })
 }
 
@@ -1165,7 +1571,9 @@ async fn run_openai_compatible(
     messages: &[CopilotMessage],
     tools: &[Value],
     logs: &mut Vec<ExecutedToolLog>,
+    on_status: &Option<StatusCallback>,
 ) -> Result<CopilotResponse, String> {
+    let mut total_usage = TokenUsage::default();
     let model = if config.model.trim().is_empty() {
         default_model
     } else {
@@ -1207,11 +1615,16 @@ async fn run_openai_compatible(
             }
             for att in &m.attachments {
                 if !att.data_base64.trim().is_empty() {
+                    let detail = att
+                        .image_detail
+                        .as_deref()
+                        .filter(|d| matches!(*d, "high" | "low" | "auto"))
+                        .unwrap_or("high");
                     content_blocks.push(json!({
                         "type": "image_url",
                         "image_url": {
                             "url": format!("data:{};base64,{}", att.mime_type, att.data_base64),
-                            "detail": "high"
+                            "detail": detail
                         }
                     }));
                 }
@@ -1220,7 +1633,8 @@ async fn run_openai_compatible(
         }
     }
 
-    for _turn in 0..MAX_TOOL_TURNS {
+    for turn in 0..MAX_TOOL_TURNS {
+        emit_status(on_status, "thinking", turn + 1, "", logs.len());
         let body = json!({
             "model": model,
             "messages": conv,
@@ -1241,6 +1655,7 @@ async fn run_openai_compatible(
         if !status.is_success() {
             return Err(format_api_error(provider_label, model, status, &val));
         }
+        total_usage.add_assign(&extract_chat_completions_usage(&val));
 
         let msg = val["choices"][0]["message"].clone();
         conv.push(msg.clone());
@@ -1251,6 +1666,7 @@ async fn run_openai_compatible(
                 reply: msg["content"].as_str().unwrap_or("").to_string(),
                 tool_calls: logs.clone(),
                 used_model: Some(model.to_string()),
+                usage: if total_usage.is_empty() { None } else { Some(total_usage) },
             });
         }
 
@@ -1267,12 +1683,30 @@ async fn run_openai_compatible(
             });
         }
 
-        let batch_res = execute_batch_with_logs(engine, "AI Co-Pilot turn", &call_items, logs).await;
-        for (cid, res) in call_ids.into_iter().zip(batch_res) {
+        let note_text = msg["content"].as_str().unwrap_or("").trim().to_string();
+        if !note_text.is_empty() {
+            emit_status_full(
+                on_status,
+                CopilotStatusEvent {
+                    phase: "note".to_string(),
+                    turn: turn + 1,
+                    detail: String::new(),
+                    tool_count: logs.len(),
+                    focus: None,
+                    note: Some(note_text),
+                    steps: None,
+                },
+            );
+        }
+
+        let batch_res =
+            execute_agent_turn_calls(engine, &call_items, logs, on_status, turn + 1).await;
+        for (cid, (item, res)) in call_ids.into_iter().zip(call_items.iter().zip(batch_res)) {
+            let compact = compact_tool_result_for_llm(&item.name, &res);
             conv.push(json!({
                 "role": "tool",
                 "tool_call_id": cid,
-                "content": res.to_string()
+                "content": compact.to_string()
             }));
         }
     }
@@ -1281,6 +1715,7 @@ async fn run_openai_compatible(
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
         used_model: Some(model.to_string()),
+        usage: if total_usage.is_empty() { None } else { Some(total_usage) },
     })
 }
 
@@ -1292,6 +1727,7 @@ struct ResponsesSseParser {
     streamed_text: String,
     pending_calls: BTreeMap<String, (String, String, String)>,
     call_order: Vec<String>,
+    last_stream_hint: Option<String>,
 }
 
 impl ResponsesSseParser {
@@ -1413,6 +1849,9 @@ impl ResponsesSseParser {
                         .to_string();
                     let name = item["name"].as_str().unwrap_or("").to_string();
                     let args = item["arguments"].as_str().unwrap_or("").to_string();
+                    if !name.is_empty() {
+                        self.last_stream_hint = Some(name.clone());
+                    }
                     if !key.is_empty() {
                         if !self.pending_calls.contains_key(&key) {
                             self.call_order.push(key.clone());
@@ -1437,6 +1876,9 @@ impl ResponsesSseParser {
             }
             Some("response.output_text.delta") => {
                 if let Some(delta) = ev["delta"].as_str() {
+                    if self.streamed_text.is_empty() {
+                        self.last_stream_hint = Some("reply".to_string());
+                    }
                     self.streamed_text.push_str(delta);
                 }
             }
@@ -1485,7 +1927,9 @@ async fn run_openai_responses(
     messages: &[CopilotMessage],
     tools: &[Value],
     logs: &mut Vec<ExecutedToolLog>,
+    on_status: &Option<StatusCallback>,
 ) -> std::result::Result<CopilotResponse, (bool, String)> {
+    let mut total_usage = TokenUsage::default();
     let base = config
         .base_url
         .as_deref()
@@ -1508,6 +1952,7 @@ async fn run_openai_responses(
     let mut input_items = build_responses_input(messages);
 
     for turn in 0..MAX_TOOL_TURNS {
+        emit_status(on_status, "thinking", turn + 1, "", logs.len());
         let body = json!({
             "model": model,
             "instructions": system_prompt,
@@ -1537,6 +1982,9 @@ async fn run_openai_responses(
         }
 
         let mut parser = ResponsesSseParser::default();
+        let mut emitted_hint: Option<String> = None;
+        let mut text_emitted_len: usize = 0;
+        let mut last_delta_flush = std::time::Instant::now();
         while let Some(chunk) = resp
             .chunk()
             .await
@@ -1553,6 +2001,25 @@ async fn run_openai_responses(
                     format_api_error("ChatGPT", model, st, &err_val),
                 ));
             }
+            if parser.last_stream_hint != emitted_hint {
+                emitted_hint = parser.last_stream_hint.clone();
+                if let Some(ref hint) = emitted_hint {
+                    emit_status(on_status, "streaming", turn + 1, hint.as_str(), logs.len());
+                }
+            }
+            let pending = parser.streamed_text.len().saturating_sub(text_emitted_len);
+            if pending >= 32
+                || (pending > 0 && last_delta_flush.elapsed() >= std::time::Duration::from_millis(55))
+            {
+                let delta = parser.streamed_text[text_emitted_len..].to_string();
+                text_emitted_len = parser.streamed_text.len();
+                last_delta_flush = std::time::Instant::now();
+                emit_status(on_status, "text_delta", turn + 1, delta, logs.len());
+            }
+        }
+        if parser.streamed_text.len() > text_emitted_len {
+            let delta = parser.streamed_text[text_emitted_len..].to_string();
+            emit_status(on_status, "text_delta", turn + 1, delta, logs.len());
         }
         let val = match parser.finish() {
             Ok(v) => v,
@@ -1568,6 +2035,7 @@ async fn run_openai_responses(
                 ));
             }
         };
+        total_usage.add_assign(&extract_responses_usage(&val));
 
         let output_arr = val["output"].as_array().cloned().unwrap_or_default();
         let mut call_ids = Vec::new();
@@ -1616,14 +2084,31 @@ async fn run_openai_responses(
                 reply,
                 tool_calls: logs.clone(),
                 used_model: Some(model.to_string()),
+                usage: if total_usage.is_empty() { None } else { Some(total_usage) },
             });
         }
 
         if !text_parts.is_empty() {
+            let joined = text_parts.join("\n");
+            let trimmed = joined.trim();
+            if !trimmed.is_empty() {
+                emit_status_full(
+                    on_status,
+                    CopilotStatusEvent {
+                        phase: "note".to_string(),
+                        turn: turn + 1,
+                        detail: String::new(),
+                        tool_count: logs.len(),
+                        focus: None,
+                        note: Some(trimmed.to_string()),
+                        steps: None,
+                    },
+                );
+            }
             input_items.push(json!({
                 "type": "message",
                 "role": "assistant",
-                "content": [{ "type": "output_text", "text": text_parts.join("\n") }]
+                "content": [{ "type": "output_text", "text": joined }]
             }));
         }
         for (cid, fname, raw_args) in raw_calls {
@@ -1635,12 +2120,14 @@ async fn run_openai_responses(
             }));
         }
 
-        let batch_res = execute_batch_with_logs(engine, "AI Co-Pilot turn", &call_items, logs).await;
-        for (cid, res) in call_ids.into_iter().zip(batch_res) {
+        let batch_res =
+            execute_agent_turn_calls(engine, &call_items, logs, on_status, turn + 1).await;
+        for (cid, (item, res)) in call_ids.into_iter().zip(call_items.iter().zip(batch_res)) {
+            let compact = compact_tool_result_for_llm(&item.name, &res);
             input_items.push(json!({
                 "type": "function_call_output",
                 "call_id": cid,
-                "output": res.to_string()
+                "output": compact.to_string()
             }));
         }
     }
@@ -1649,9 +2136,11 @@ async fn run_openai_responses(
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
         used_model: Some(model.to_string()),
+        usage: if total_usage.is_empty() { None } else { Some(total_usage) },
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_ollama(
     client: &reqwest::Client,
     engine: &SharedEngine,
@@ -1660,7 +2149,9 @@ async fn run_ollama(
     messages: &[CopilotMessage],
     tools: &[Value],
     logs: &mut Vec<ExecutedToolLog>,
+    on_status: &Option<StatusCallback>,
 ) -> Result<CopilotResponse, String> {
+    let mut total_usage = TokenUsage::default();
     let model = if config.model.trim().is_empty() {
         "llama3.2-vision"
     } else {
@@ -1712,7 +2203,8 @@ async fn run_ollama(
         }
     }
 
-    for _turn in 0..MAX_TOOL_TURNS {
+    for turn in 0..MAX_TOOL_TURNS {
+        emit_status(on_status, "thinking", turn + 1, "", logs.len());
         let body = json!({
             "model": model,
             "messages": conv,
@@ -1729,6 +2221,7 @@ async fn run_ollama(
         if !status.is_success() {
             return Err(format_api_error("Ollama", model, status, &val));
         }
+        total_usage.add_assign(&extract_ollama_usage(&val));
 
         let msg = val["message"].clone();
         conv.push(msg.clone());
@@ -1738,6 +2231,7 @@ async fn run_ollama(
                 reply: msg["content"].as_str().unwrap_or("").to_string(),
                 tool_calls: logs.clone(),
                 used_model: Some(model.to_string()),
+                usage: if total_usage.is_empty() { None } else { Some(total_usage) },
             });
         }
 
@@ -1749,9 +2243,27 @@ async fn run_ollama(
             });
         }
 
-        let batch_res = execute_batch_with_logs(engine, "AI Co-Pilot turn", &call_items, logs).await;
-        for res in batch_res {
-            conv.push(json!({ "role": "tool", "content": res.to_string() }));
+        let note_text = msg["content"].as_str().unwrap_or("").trim().to_string();
+        if !note_text.is_empty() {
+            emit_status_full(
+                on_status,
+                CopilotStatusEvent {
+                    phase: "note".to_string(),
+                    turn: turn + 1,
+                    detail: String::new(),
+                    tool_count: logs.len(),
+                    focus: None,
+                    note: Some(note_text),
+                    steps: None,
+                },
+            );
+        }
+
+        let batch_res =
+            execute_agent_turn_calls(engine, &call_items, logs, on_status, turn + 1).await;
+        for (item, res) in call_items.iter().zip(batch_res) {
+            let compact = compact_tool_result_for_llm(&item.name, &res);
+            conv.push(json!({ "role": "tool", "content": compact.to_string() }));
         }
     }
 
@@ -1759,6 +2271,7 @@ async fn run_ollama(
         reply: "Completed tool operations.".to_string(),
         tool_calls: logs.clone(),
         used_model: Some(model.to_string()),
+        usage: if total_usage.is_empty() { None } else { Some(total_usage) },
     })
 }
 
@@ -1952,5 +2465,65 @@ data: {"type":"response.completed","response":{"output":[{"type":"function_call"
         let err = parse_responses_sse_bytes(failed).unwrap_err();
         assert!(err.0);
         assert_eq!(err.1["error"]["code"], "model_not_found");
+    }
+
+    #[test]
+    fn compact_tool_result_shrinks_batch_and_preserves_errors() {
+        let huge_batch = json!({
+            "ok": true,
+            "count": 12,
+            "results": [
+                { "diagram_id": "d1", "name": "Hotel", "kind": "bpmn" },
+                { "element_id": "e1", "name": "Very verbose payload" }
+            ]
+        });
+        let compacted = compact_tool_result_for_llm("batch_tools", &huge_batch);
+        assert_eq!(compacted["ok"], true);
+        assert_eq!(compacted["count"], 12);
+        assert_eq!(compacted["notes"][0]["diagram_id"], "d1");
+
+        let err_val = json!({ "error": "batch_tools call #1 failed" });
+        assert_eq!(compact_tool_result_for_llm("batch_tools", &err_val), err_val);
+    }
+
+    #[test]
+    fn extract_responses_usage_reads_cached_tokens() {
+        let val = json!({
+            "usage": {
+                "input_tokens": 12400,
+                "output_tokens": 950,
+                "total_tokens": 13350,
+                "input_tokens_details": { "cached_tokens": 8192 }
+            }
+        });
+        let u = extract_responses_usage(&val);
+        assert_eq!(u.input_tokens, 12400);
+        assert_eq!(u.output_tokens, 950);
+        assert_eq!(u.cached_tokens, 8192);
+        assert_eq!(u.total_tokens, 13350);
+    }
+
+    #[test]
+    fn report_progress_is_virtual_and_parses_steps() {
+        let def = report_progress_tool_def();
+        assert_eq!(def["name"], "report_progress");
+
+        let args = json!({
+            "focus": "Navrhujem BPMN proces hotela",
+            "note": "Vytváram bazén a dráhy, potom prepojím toky.",
+            "steps": [
+                { "title": "Vytvoriť bazén a dráhy", "status": "done" },
+                { "title": "Pridať úlohy a brány", "status": "in_progress" },
+                { "title": "", "status": "pending" }
+            ]
+        });
+        let (focus, note, steps) = parse_report_progress_args(&args);
+        assert_eq!(focus.as_deref(), Some("Navrhujem BPMN proces hotela"));
+        assert!(note.unwrap().contains("Vytváram bazén"));
+        let steps = steps.unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].status, "done");
+        assert_eq!(steps[1].title, "Pridať úlohy a brány");
+        assert_eq!(steps[1].status, "in_progress");
     }
 }

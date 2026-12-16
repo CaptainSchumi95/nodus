@@ -13,6 +13,7 @@ export interface RailItem {
   badge?: string;
   badgeTone?: 'amber' | 'coral' | 'cobalt';
   dividerBefore?: boolean;
+  busy?: boolean;
   onClick: () => void;
 }
 
@@ -37,6 +38,7 @@ export const ActivityRail: React.FC<ActivityRailProps> = ({
       `accent-${item.accent ?? 'cobalt'}`,
       item.active ? 'active' : '',
       item.disabled ? 'is-disabled' : '',
+      item.busy ? 'is-busy' : '',
     ]
       .filter(Boolean)
       .join(' ');

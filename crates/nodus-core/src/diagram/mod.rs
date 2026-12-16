@@ -218,19 +218,19 @@ pub fn estimate_node_size(element: &Element) -> (f64, f64) {
             attributes,
             operations,
         } => {
-            let mut max_chars = element.name.len().max(14);
+            let mut max_chars = element.name.chars().count().max(14);
             for attr in attributes {
-                let len = 4 + attr.name.len() + attr.type_name.len();
+                let len = 4 + attr.name.chars().count() + attr.type_name.chars().count();
                 max_chars = max_chars.max(len);
             }
             for op in operations {
                 let params_len: usize = op
                     .params
                     .iter()
-                    .map(|p| p.name.len() + p.type_name.len() + 4)
+                    .map(|p| p.name.chars().count() + p.type_name.chars().count() + 4)
                     .sum();
-                let ret_len = op.return_type.as_ref().map_or(0, |r| r.len() + 2);
-                max_chars = max_chars.max(5 + op.name.len() + params_len + ret_len);
+                let ret_len = op.return_type.as_ref().map_or(0, |r| r.chars().count() + 2);
+                max_chars = max_chars.max(5 + op.name.chars().count() + params_len + ret_len);
             }
             let width = ((max_chars as f64) * 7.6 + 44.0).clamp(210.0, 360.0);
             let header_h = if element.stereotype.is_some()
@@ -255,20 +255,20 @@ pub fn estimate_node_size(element: &Element) -> (f64, f64) {
             (width, (header_h + attr_h + op_h).max(96.0))
         }
         ElementKind::Enum { literals } => {
-            let max_lit = literals.iter().map(|s| s.len()).max().unwrap_or(8);
-            let width = ((max_lit.max(element.name.len()) as f64) * 8.2 + 52.0).clamp(185.0, 280.0);
+            let max_lit = literals.iter().map(|s| s.chars().count()).max().unwrap_or(8);
+            let width = ((max_lit.max(element.name.chars().count()) as f64) * 8.2 + 52.0).clamp(185.0, 280.0);
             let height = 56.0 + (literals.len().max(1) as f64) * 20.0 + 14.0;
             (width, height)
         }
         ElementKind::PackageNode => (280.0, 180.0),
         ElementKind::Actor => (84.0, 112.0),
         ElementKind::UseCase { .. } => {
-            let w = ((element.name.len() as f64) * 8.5 + 56.0).clamp(155.0, 240.0);
+            let w = ((element.name.chars().count() as f64) * 8.5 + 56.0).clamp(155.0, 240.0);
             (w, 64.0)
         }
         ElementKind::SystemBoundary => (520.0, 440.0),
         ElementKind::Lifeline { .. } => {
-            let w = ((element.name.len() as f64) * 9.0 + 56.0).clamp(146.0, 220.0);
+            let w = ((element.name.chars().count() as f64) * 9.0 + 56.0).clamp(146.0, 220.0);
             (w, 48.0)
         }
         ElementKind::CombinedFragment { operands, .. } => {
@@ -276,8 +276,12 @@ pub fn estimate_node_size(element: &Element) -> (f64, f64) {
             (540.0, h)
         }
         ElementKind::Note { body } => {
-            let lines = body.lines().count().max(2);
-            (210.0, (44.0 + (lines as f64) * 18.0).clamp(80.0, 220.0))
+            let lines = body
+                .lines()
+                .map(|l| ((l.chars().count() as f64) / 28.0).ceil().max(1.0) as usize)
+                .sum::<usize>()
+                .max(2);
+            (220.0, (44.0 + (lines as f64) * 18.0).clamp(80.0, 260.0))
         }
         ElementKind::Pool => (980.0, 520.0),
         ElementKind::Swimlane => (950.0, 170.0),
@@ -288,7 +292,19 @@ pub fn estimate_node_size(element: &Element) -> (f64, f64) {
                 (40.0, 40.0)
             }
         }
-        ElementKind::BpmnTask { .. } => (148.0, 74.0),
+        ElementKind::BpmnTask { .. } => {
+            let chars = element.name.chars().count();
+            if chars <= 18 {
+                (160.0, 76.0)
+            } else if chars <= 36 {
+                let w = (160.0 + ((chars - 18) as f64) * 3.0).clamp(168.0, 214.0);
+                (w, 82.0)
+            } else {
+                let w = 228.0;
+                let lines = ((chars as f64) / 24.0).ceil().clamp(2.0, 5.0);
+                (w, (48.0 + lines * 17.0).clamp(88.0, 144.0))
+            }
+        }
         ElementKind::BpmnGateway { .. } => (52.0, 52.0),
         ElementKind::DataStore { .. } => (84.0, 80.0),
         ElementKind::EpProcess { .. } => (290.0, 108.0),

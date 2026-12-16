@@ -1,6 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FilePlus2,
   FolderOpen,
@@ -8,7 +11,6 @@ import {
   LayoutTemplate,
   Plus,
   Radar,
-  RotateCcw,
   Search,
   Settings,
   Share,
@@ -18,6 +20,7 @@ import nodusMarkUrl from '../assets/nodus-mark.svg';
 import { useI18n } from '../i18n';
 import { APP_STAGE } from '../settings/types';
 import type { Diagram, UpdateStatus, ViewMode } from '../types/nodus';
+import { diagramKindColor, renderDiagramIcon } from '../utils/diagramMeta';
 
 export interface RecentWorkspace {
   name: string;
@@ -38,7 +41,6 @@ interface TopBarProps {
   onOpenNewProject: () => void;
   onOpenWorkspace: () => void;
   onOpenRecentWorkspace: (path: string) => void;
-  onResetShowcase: () => void;
   onOpenNewDiagram: () => void;
   onZoomFit: () => void;
   onOpenCommandPalette: () => void;
@@ -61,7 +63,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenNewProject,
   onOpenWorkspace,
   onOpenRecentWorkspace,
-  onResetShowcase,
   onOpenNewDiagram,
   onZoomFit,
   onOpenCommandPalette,
@@ -71,14 +72,87 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const { t } = useI18n();
   const [projMenuOpen, setProjMenuOpen] = useState(false);
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
+  const [sliderDragging, setSliderDragging] = useState(false);
+  const [tabScroll, setTabScroll] = useState({
+    hasOverflow: false,
+    canLeft: false,
+    canRight: false,
+    thumbPct: 100,
+    thumbLeftPct: 0,
+  });
+
   const projBtnRef = useRef<HTMLButtonElement | null>(null);
   const projMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const tabMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+
+  const syncTabScroll = useCallback(() => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const hasOverflow = maxScroll > 2;
+    const thumbPct = hasOverflow
+      ? Math.max(14, (el.clientWidth / Math.max(1, el.scrollWidth)) * 100)
+      : 100;
+    const thumbLeftPct =
+      hasOverflow && maxScroll > 0
+        ? (el.scrollLeft / maxScroll) * (100 - thumbPct)
+        : 0;
+    const next = {
+      hasOverflow,
+      canLeft: el.scrollLeft > 2,
+      canRight: el.scrollLeft < maxScroll - 2,
+      thumbPct,
+      thumbLeftPct,
+    };
+    setTabScroll((prev) =>
+      prev.hasOverflow === next.hasOverflow &&
+      prev.canLeft === next.canLeft &&
+      prev.canRight === next.canRight &&
+      Math.abs(prev.thumbPct - next.thumbPct) < 0.25 &&
+      Math.abs(prev.thumbLeftPct - next.thumbLeftPct) < 0.25
+        ? prev
+        : next,
+    );
+  }, []);
 
   useEffect(() => {
-    if (!projMenuOpen) return;
+    const el = tabStripRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => syncTabScroll());
+    ro.observe(el);
+    el.addEventListener('scroll', syncTabScroll, { passive: true });
+    const raf = requestAnimationFrame(syncTabScroll);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      el.removeEventListener('scroll', syncTabScroll);
+    };
+  }, [syncTabScroll]);
+
+  const diagramSig = diagrams.map((d) => `${d.id}:${d.name}`).join('|');
+  useEffect(() => {
+    const raf = requestAnimationFrame(syncTabScroll);
+    return () => cancelAnimationFrame(raf);
+  }, [diagramSig, syncTabScroll]);
+
+  useEffect(() => {
+    if (!activeDiagramId || !tabStripRef.current) return;
+    const btn = tabStripRef.current.querySelector<HTMLElement>(
+      `[data-diagram-id="${CSS.escape(activeDiagramId)}"]`,
+    );
+    btn?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+  }, [activeDiagramId]);
+
+  useEffect(() => {
+    if (!projMenuOpen && !tabMenuOpen) return;
     const onDown = (ev: MouseEvent) => {
       const target = ev.target as Node | null;
       if (
+        projMenuOpen &&
         projMenuRef.current &&
         target &&
         !projMenuRef.current.contains(target) &&
@@ -86,9 +160,21 @@ export const TopBar: React.FC<TopBarProps> = ({
       ) {
         setProjMenuOpen(false);
       }
+      if (
+        tabMenuOpen &&
+        tabMenuRef.current &&
+        target &&
+        !tabMenuRef.current.contains(target) &&
+        !tabMenuBtnRef.current?.contains(target)
+      ) {
+        setTabMenuOpen(false);
+      }
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setProjMenuOpen(false);
+      if (ev.key === 'Escape') {
+        setProjMenuOpen(false);
+        setTabMenuOpen(false);
+      }
     };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
@@ -96,7 +182,62 @@ export const TopBar: React.FC<TopBarProps> = ({
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [projMenuOpen]);
+  }, [projMenuOpen, tabMenuOpen]);
+
+  const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const strip = tabStripRef.current;
+    const track = trackRef.current;
+    if (!strip || !track) return;
+    const rect = track.getBoundingClientRect();
+    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    if (rect.width <= 0 || maxScroll <= 0) return;
+    const ratio = (e.clientX - rect.left) / rect.width;
+    const halfThumb = (tabScroll.thumbPct / 100) * 0.5;
+    const norm = Math.max(0, Math.min(1, (ratio - halfThumb) / Math.max(0.05, 1 - tabScroll.thumbPct / 100)));
+    strip.scrollLeft = norm * maxScroll;
+  };
+
+  const handleThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const strip = tabStripRef.current;
+    const track = trackRef.current;
+    if (!strip || !track) return;
+    const thumbEl = e.currentTarget;
+    thumbEl.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startScroll = strip.scrollLeft;
+    const maxScroll = Math.max(1, strip.scrollWidth - strip.clientWidth);
+    const trackWidth = track.getBoundingClientRect().width;
+    const usablePx = Math.max(1, trackWidth * (1 - tabScroll.thumbPct / 100));
+    setSliderDragging(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const deltaRatio = (ev.clientX - startX) / usablePx;
+      strip.scrollLeft = Math.max(0, Math.min(maxScroll, startScroll + deltaRatio * maxScroll));
+    };
+
+    const finish = (ev: PointerEvent) => {
+      try {
+        thumbEl.releasePointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+      setSliderDragging(false);
+      thumbEl.removeEventListener('pointermove', onMove);
+      thumbEl.removeEventListener('pointerup', finish);
+      thumbEl.removeEventListener('pointercancel', finish);
+    };
+
+    thumbEl.addEventListener('pointermove', onMove);
+    thumbEl.addEventListener('pointerup', finish);
+    thumbEl.addEventListener('pointercancel', finish);
+  };
+
+  const isCrowded = diagrams.length >= 6;
+  const scrollPct = Math.round(
+    (tabScroll.thumbLeftPct / Math.max(1, 100 - tabScroll.thumbPct)) * 100,
+  );
 
   return (
     <header className="topbar">
@@ -127,47 +268,177 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => setProjMenuOpen((o) => !o)}
             title={t('topbar.projectMenuTitle')}
           >
-            <span style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ maxWidth: 112, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {projectName}
             </span>
             <ChevronDown size={11} />
           </button>
         </div>
 
-        {diagrams.map((d) => (
-          <button
-            key={d.id}
-            type="button"
-            className={`tab-btn ${viewMode === 'diagram' && activeDiagramId === d.id ? 'active' : ''}`}
-            onClick={() => {
-              onSelectDiagram(d.id);
-              onSelectMode('diagram');
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              onDiagramContextMenu(d, e.clientX, e.clientY);
-            }}
-            title={t('topbar.diagramTabTitle')}
-          >
-            {d.name.toUpperCase()}
-          </button>
-        ))}
+        <div className="tab-strip-wrap">
+          {tabScroll.canLeft && (
+            <button
+              type="button"
+              className="tab-scroll-btn"
+              onClick={() => tabStripRef.current?.scrollBy({ left: -180, behavior: 'smooth' })}
+              title={t('topbar.scrollTabsLeft')}
+              aria-label={t('topbar.scrollTabsLeft')}
+            >
+              <ChevronLeft size={13} />
+            </button>
+          )}
 
-        <button
-          type="button"
-          className="tab-btn"
-          title={t('topbar.newDiagramBtn')}
-          onClick={onOpenNewDiagram}
-        >
-          <Plus size={14} />
-        </button>
+          <div
+            className={`tab-strip-viewport ${tabScroll.canLeft ? 'fade-left' : ''} ${tabScroll.canRight ? 'fade-right' : ''}`}
+          >
+            <div
+              ref={tabStripRef}
+              className={`tab-strip ${isCrowded ? 'is-crowded' : ''}`}
+              onWheel={(e) => {
+                const el = e.currentTarget;
+                if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                  e.preventDefault();
+                  el.scrollBy({ left: e.deltaY, behavior: 'auto' });
+                }
+              }}
+            >
+              {diagrams.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  data-diagram-id={d.id}
+                  className={`tab-btn ${viewMode === 'diagram' && activeDiagramId === d.id ? 'active' : ''}`}
+                  style={{ '--tab-accent': diagramKindColor(d.kind) } as React.CSSProperties}
+                  onClick={() => {
+                    onSelectDiagram(d.id);
+                    onSelectMode('diagram');
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    onDiagramContextMenu(d, e.clientX, e.clientY);
+                  }}
+                  title={`${d.name} · ${d.kind.replace('_', ' ').toUpperCase()} — ${t('topbar.diagramTabTitle')}`}
+                >
+                  {renderDiagramIcon(d.kind, 12)}
+                  <span className="tab-label">{d.name}</span>
+                </button>
+              ))}
+            </div>
+
+            {tabScroll.hasOverflow && (
+              <div
+                ref={trackRef}
+                role="scrollbar"
+                aria-orientation="horizontal"
+                aria-label={t('topbar.tabSliderAria')}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Number.isFinite(scrollPct) ? scrollPct : 0}
+                className={`tab-slider-track ${sliderDragging ? 'dragging' : ''}`}
+                onPointerDown={handleTrackPointerDown}
+              >
+                <div
+                  className={`tab-slider-thumb ${sliderDragging ? 'dragging' : ''}`}
+                  style={{
+                    width: `${tabScroll.thumbPct}%`,
+                    left: `${tabScroll.thumbLeftPct}%`,
+                  }}
+                  onPointerDown={handleThumbPointerDown}
+                />
+              </div>
+            )}
+          </div>
+
+          {tabScroll.canRight && (
+            <button
+              type="button"
+              className="tab-scroll-btn"
+              onClick={() => tabStripRef.current?.scrollBy({ left: 180, behavior: 'smooth' })}
+              title={t('topbar.scrollTabsRight')}
+              aria-label={t('topbar.scrollTabsRight')}
+            >
+              <ChevronRight size={13} />
+            </button>
+          )}
+
+          {tabScroll.hasOverflow && (
+            <div style={{ position: 'relative', flexShrink: 0 }}>
+              <button
+                ref={tabMenuBtnRef}
+                type="button"
+                className="tab-overflow-btn"
+                onClick={() => setTabMenuOpen((o) => !o)}
+                title={t('topbar.allDiagrams', { count: diagrams.length })}
+              >
+                <ChevronDown size={12} />
+                <span className="mono">{diagrams.length}</span>
+              </button>
+
+              {tabMenuOpen && (
+                <div
+                  ref={tabMenuRef}
+                  className="context-menu"
+                  style={{
+                    position: 'absolute',
+                    top: 32,
+                    right: 0,
+                    width: 248,
+                    maxHeight: 320,
+                    overflowY: 'auto',
+                  }}
+                >
+                  <div className="section-label" style={{ padding: '4px 8px' }}>
+                    {t('topbar.allDiagrams', { count: diagrams.length })}
+                  </div>
+                  {diagrams.map((d) => {
+                    const isAct = viewMode === 'diagram' && activeDiagramId === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        className="context-item"
+                        onClick={() => {
+                          setTabMenuOpen(false);
+                          onSelectDiagram(d.id);
+                          onSelectMode('diagram');
+                        }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
+                          {renderDiagramIcon(d.kind, 13)}
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {d.name}
+                          </span>
+                        </span>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                          <span className="mono" style={{ fontSize: 10, color: '#64748B' }}>
+                            {d.nodes.length}
+                          </span>
+                          {isAct && <Check size={12} color="var(--accent-cobalt)" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="tab-add-btn"
+            title={t('topbar.newDiagramBtn')}
+            onClick={onOpenNewDiagram}
+          >
+            <Plus size={14} />
+          </button>
+        </div>
       </div>
 
       {projMenuOpen && (
         <div
           ref={projMenuRef}
           className="context-menu"
-          style={{ top: 42, left: 10, width: 254 }}
+          style={{ top: 44, left: 10, width: 254 }}
         >
           <button
             type="button"
@@ -236,19 +507,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
 
           <div className="context-sep" />
-          <button
-            type="button"
-            className="context-item"
-            onClick={() => {
-              setProjMenuOpen(false);
-              onResetShowcase();
-            }}
-          >
-            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <RotateCcw size={13} color="#34D399" />
-              <span>{t('topbar.openShowcase')}</span>
-            </span>
-          </button>
           <button
             type="button"
             className="context-item"

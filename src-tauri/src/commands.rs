@@ -15,7 +15,7 @@ use nodus_core::storage::showcase::init_showcase_workspace;
 use nodus_core::storage::{list_workspace_files, load_project, save_project};
 use nodus_mcp::{AiLogEntry, SharedEngine};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -472,12 +472,17 @@ pub async fn run_python_script(
 
 #[tauri::command]
 pub async fn copilot_chat(
+    app: AppHandle,
     state: State<'_, AppState>,
     config: CopilotConfig,
     messages: Vec<CopilotMessage>,
     active_diagram_name: Option<String>,
 ) -> Result<CopilotResponse, String> {
-    copilot::run_copilot_chat(&state.engine, config, messages, active_diagram_name).await
+    let app_clone = app.clone();
+    let cb: copilot::StatusCallback = Arc::new(move |ev| {
+        let _ = app_clone.emit("nodus://copilot-status", &ev);
+    });
+    copilot::run_copilot_chat(&state.engine, config, messages, active_diagram_name, Some(cb)).await
 }
 
 #[tauri::command]

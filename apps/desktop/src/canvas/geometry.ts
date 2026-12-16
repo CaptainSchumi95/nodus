@@ -1,4 +1,14 @@
-import type { Diagram, DiagramEdge, DiagramNode, EdgeRouting, Point, PortSide } from '../types/nodus';
+import type {
+  Diagram,
+  DiagramEdge,
+  DiagramNode,
+  EdgeRouting,
+  Point,
+  PortSide,
+  Project,
+} from '../types/nodus';
+
+export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 export function nodeCenter(node: DiagramNode): Point {
   return { x: node.x + node.width * 0.5, y: node.y + node.height * 0.5 };
@@ -13,7 +23,37 @@ export function nodeAnchorPoints(node: DiagramNode): Record<'top' | 'right' | 'b
   };
 }
 
-export function autoSelectPort(from: DiagramNode, to: DiagramNode, explicit: PortSide): 'top' | 'right' | 'bottom' | 'left' {
+export function nodeResizeHandles(node: DiagramNode): Record<ResizeHandle, Point> {
+  const { x, y, width: w, height: h } = node;
+  return {
+    nw: { x, y },
+    n: { x: x + w * 0.5, y },
+    ne: { x: x + w, y },
+    e: { x: x + w, y: y + h * 0.5 },
+    se: { x: x + w, y: y + h },
+    s: { x: x + w * 0.5, y: y + h },
+    sw: { x, y: y + h },
+    w: { x, y: y + h * 0.5 },
+  };
+}
+
+export function nodeConnectPorts(
+  node: DiagramNode,
+  offset: number,
+): Record<'top' | 'right' | 'bottom' | 'left', Point> {
+  return {
+    top: { x: node.x + node.width * 0.5, y: node.y - offset },
+    right: { x: node.x + node.width + offset, y: node.y + node.height * 0.5 },
+    bottom: { x: node.x + node.width * 0.5, y: node.y + node.height + offset },
+    left: { x: node.x - offset, y: node.y + node.height * 0.5 },
+  };
+}
+
+export function autoSelectPort(
+  from: DiagramNode,
+  to: DiagramNode,
+  explicit: PortSide,
+): 'top' | 'right' | 'bottom' | 'left' {
   if (explicit !== 'auto') return explicit;
   const dx = to.x + to.width * 0.5 - (from.x + from.width * 0.5);
   const dy = to.y + to.height * 0.5 - (from.y + from.height * 0.5);
@@ -23,11 +63,63 @@ export function autoSelectPort(from: DiagramNode, to: DiagramNode, explicit: Por
   return dy >= 0 ? 'bottom' : 'top';
 }
 
+export function autoSelectPortToPoint(
+  from: DiagramNode,
+  target: Point,
+  explicit: PortSide,
+): 'top' | 'right' | 'bottom' | 'left' {
+  if (explicit !== 'auto') return explicit;
+  const dx = target.x - (from.x + from.width * 0.5);
+  const dy = target.y - (from.y + from.height * 0.5);
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0 ? 'right' : 'left';
+  }
+  return dy >= 0 ? 'bottom' : 'top';
+}
+
+export function computeParallelEdgeOffsets(
+  diagram: Diagram,
+  relations: Project['relations'],
+): Map<string, number> {
+  const groups = new Map<string, string[]>();
+  for (const edge of diagram.edges) {
+    if (edge.waypoints.length > 0) continue;
+    const rel = relations[edge.relation_id];
+    if (!rel || rel.source_id === rel.target_id) continue;
+    if (
+      rel.kind === 'sync_message' ||
+      rel.kind === 'async_message' ||
+      rel.kind === 'return_message' ||
+      rel.kind === 'create_message' ||
+      rel.kind === 'destroy_message'
+    ) {
+      continue;
+    }
+    const [a, b] = rel.source_id < rel.target_id
+      ? [rel.source_id, rel.target_id]
+      : [rel.target_id, rel.source_id];
+    const key = `${a}|${b}`;
+    const list = groups.get(key);
+    if (list) list.push(edge.id);
+    else groups.set(key, [edge.id]);
+  }
+  const out = new Map<string, number>();
+  for (const ids of groups.values()) {
+    if (ids.length <= 1) continue;
+    const k = ids.length;
+    ids.forEach((eid, idx) => {
+      out.set(eid, (idx - (k - 1) / 2) * 16);
+    });
+  }
+  return out;
+}
+
 export function computeEdgePolyline(
   src: DiagramNode,
   dst: DiagramNode,
   edge: DiagramEdge,
   isSequenceMessage: boolean,
+  parallelOffset = 0,
 ): Point[] {
   if (isSequenceMessage) {
     const y = edge.y_position ?? src.y + 88;
@@ -59,13 +151,38 @@ export function computeEdgePolyline(
     ];
   }
 
+  if (edge.waypoints.length > 0) {
+    const sSide = autoSelectPortToPoint(src, edge.waypoints[0]!, edge.source_port);
+    const tSide = autoSelectPortToPoint(
+      dst,
+      edge.waypoints[edge.waypoints.length - 1]!,
+      edge.target_port,
+    );
+    const p1 = nodeAnchorPoints(src)[sSide];
+    const p2 = nodeAnchorPoints(dst)[tSide];
+    return [p1, ...edge.waypoints, p2];
+  }
+
   const sSide = autoSelectPort(src, dst, edge.source_port);
   const tSide = autoSelectPort(dst, src, edge.target_port);
-  const p1 = nodeAnchorPoints(src)[sSide];
-  const p2 = nodeAnchorPoints(dst)[tSide];
+  const p1 = { ...nodeAnchorPoints(src)[sSide] };
+  const p2 = { ...nodeAnchorPoints(dst)[tSide] };
 
-  if (edge.waypoints.length > 0) {
-    return [p1, ...edge.waypoints, p2];
+  if (parallelOffset !== 0) {
+    if (sSide === 'left' || sSide === 'right') {
+      const maxOff = src.height * 0.35;
+      p1.y += Math.max(-maxOff, Math.min(maxOff, parallelOffset));
+    } else {
+      const maxOff = src.width * 0.35;
+      p1.x += Math.max(-maxOff, Math.min(maxOff, parallelOffset));
+    }
+    if (tSide === 'left' || tSide === 'right') {
+      const maxOff = dst.height * 0.35;
+      p2.y += Math.max(-maxOff, Math.min(maxOff, parallelOffset));
+    } else {
+      const maxOff = dst.width * 0.35;
+      p2.x += Math.max(-maxOff, Math.min(maxOff, parallelOffset));
+    }
   }
 
   const routing: EdgeRouting = edge.routing;
@@ -74,11 +191,11 @@ export function computeEdgePolyline(
   }
 
   if ((sSide === 'left' || sSide === 'right') && (tSide === 'left' || tSide === 'right')) {
-    const midX = (p1.x + p2.x) * 0.5;
+    const midX = (p1.x + p2.x) * 0.5 + parallelOffset * 0.75;
     return [p1, { x: midX, y: p1.y }, { x: midX, y: p2.y }, p2];
   }
   if ((sSide === 'top' || sSide === 'bottom') && (tSide === 'top' || tSide === 'bottom')) {
-    const midY = (p1.y + p2.y) * 0.5;
+    const midY = (p1.y + p2.y) * 0.5 + parallelOffset * 0.75;
     return [p1, { x: p1.x, y: midY }, { x: p2.x, y: midY }, p2];
   }
   if (sSide === 'left' || sSide === 'right') {

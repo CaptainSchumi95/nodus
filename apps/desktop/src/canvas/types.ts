@@ -39,6 +39,7 @@ export interface CanvasOverlayState {
 export interface CanvasCallbacks {
   onSelect: (nodeIds: string[], edgeId: string | null) => void;
   onMoveNodes: (updates: Array<{ nodeId: string; x: number; y: number; width?: number; height?: number }>) => void;
+  onUpdateEdgeWaypoints?: (edgeId: string, waypoints: Point[]) => void;
   onDoubleClickNode: (nodeId: string, clientX: number, clientY: number) => void;
   onCreateNodeAt: (tool: ActiveTool, x: number, y: number, targetNodeId?: string | null) => void;
   onConnectElements: (sourceElementId: string, targetElementId: string, relationKind: RelationKind) => void;

@@ -11,10 +11,14 @@ import type {
 import {
   computeDiagramBounds,
   computeEdgePolyline,
+  computeParallelEdgeOffsets,
   distanceToPolyline,
   nodeAnchorPoints,
+  nodeConnectPorts,
+  nodeResizeHandles,
+  type ResizeHandle,
 } from './geometry';
-import { drawEdge, drawNode, drawRoundedRect, type NodeVisualStyle } from './shapes';
+import { computeAutoNodeSize, drawEdge, drawNode, drawRoundedRect, type NodeVisualStyle } from './shapes';
 import { THEME } from './theme';
 import type { CanvasCallbacks, CanvasOverlayState, CanvasPreferences } from './types';
 
@@ -51,12 +55,37 @@ interface DragSequenceMsgState {
   currentY: number;
 }
 
+interface DragResizeState {
+  mode: 'resize_node';
+  nodeId: string;
+  handle: ResizeHandle;
+  startWorld: Point;
+  initial: { x: number; y: number; width: number; height: number };
+  keepAspect: boolean;
+  minW: number;
+  minH: number;
+  didResize: boolean;
+}
+
+interface DragWaypointState {
+  mode: 'drag_waypoint';
+  edgeId: string;
+  index: number;
+  isOrthogonal: boolean;
+  initialWaypoints: Point[];
+  didMove: boolean;
+  snapGuideX: number | null;
+  snapGuideY: number | null;
+}
+
 type InteractionState =
   | DragMoveState
   | DragPanState
   | DragMarqueeState
   | DragConnectState
   | DragSequenceMsgState
+  | DragResizeState
+  | DragWaypointState
   | null;
 
 interface LaserPoint {
@@ -105,6 +134,8 @@ export class NodusCanvasEngine {
   private interaction: InteractionState = null;
   private laserTrail: LaserPoint[] = [];
   private spacePanning = false;
+  private hoveredHandle: ResizeHandle | null = null;
+  private hoveredConnectPort: { nodeId: string; side: 'top' | 'right' | 'bottom' | 'left' } | null = null;
 
   constructor(canvas: HTMLCanvasElement, callbacks: CanvasCallbacks) {
     this.canvas = canvas;
@@ -252,6 +283,19 @@ export class NodusCanvasEngine {
 
   public requestDraw(): void {
     this.dirty = true;
+  }
+
+  public autoSizeNode(nodeId: string): void {
+    if (!this.diagram || !this.project) return;
+    const node = this.diagram.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const el = this.project.elements[node.element_id];
+    if (!el) return;
+    const { width, height } = computeAutoNodeSize(this.ctx, el);
+    node.width = width;
+    node.height = height;
+    this.callbacks.onMoveNodes([{ nodeId: node.id, x: node.x, y: node.y, width, height }]);
+    this.requestDraw();
   }
 
   private syncCanvasSize(): void {
@@ -475,6 +519,8 @@ export class NodusCanvasEngine {
       el.kind.type === 'package_node' ||
       el.kind.type === 'combined_fragment';
 
+    const parallelOffsets = computeParallelEdgeOffsets(diagram, project.relations);
+
     // 1. Background containers
     for (const node of orderedNodes) {
       const el = project.elements[node.element_id];
@@ -498,9 +544,9 @@ export class NodusCanvasEngine {
           drawNode(ctx, node, el, style, withOverlays && this.overlay.selectedNodeIds.includes(node.id));
         }
       }
-      this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays);
+      this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays, parallelOffsets);
     } else {
-      this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays);
+      this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays, parallelOffsets);
       for (const node of orderedNodes) {
         const el = project.elements[node.element_id];
         if (el && !isContainer(el)) {
@@ -541,6 +587,11 @@ export class NodusCanvasEngine {
           );
         }
       }
+    }
+
+    // 5. Interactive selection chrome (resize handles, connect ports, edge waypoints/midpoints)
+    if (withOverlays) {
+      this.drawSelectionChrome(ctx, project, diagram, nodeByEl, parallelOffsets);
     }
   }
 
@@ -596,6 +647,158 @@ export class NodusCanvasEngine {
     }
   }
 
+  private drawSelectionChrome(
+    ctx: CanvasRenderingContext2D,
+    project: Project,
+    diagram: Diagram,
+    nodeByEl: Map<string, DiagramNode>,
+    parallelOffsets: Map<string, number>,
+  ): void {
+    const z = Math.max(0.2, this.camera.zoom);
+
+    // Selected node: 8 resize handles + 4 offset connect ports
+    if (this.overlay.selectedNodeIds.length === 1) {
+      const node = diagram.nodes.find((n) => n.id === this.overlay.selectedNodeIds[0]);
+      if (node) {
+        const el = project.elements[node.element_id];
+        const isContainer =
+          el &&
+          (el.kind.type === 'pool' ||
+            el.kind.type === 'swimlane' ||
+            el.kind.type === 'system_boundary' ||
+            el.kind.type === 'package_node' ||
+            el.kind.type === 'combined_fragment');
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(79, 140, 255, 0.72)';
+        ctx.lineWidth = 1.1 / z;
+        ctx.strokeRect(node.x - 1 / z, node.y - 1 / z, node.width + 2 / z, node.height + 2 / z);
+
+        // 8 square resize handles
+        const handles = nodeResizeHandles(node);
+        const hs = 7.5 / z;
+        for (const [hKey, pt] of Object.entries(handles) as Array<[ResizeHandle, Point]>) {
+          const active =
+            this.hoveredHandle === hKey ||
+            (this.interaction?.mode === 'resize_node' && this.interaction.handle === hKey);
+          const size = active ? hs * 1.25 : hs;
+          ctx.fillStyle = active ? THEME.cobalt : '#F8FAFC';
+          ctx.strokeStyle = active ? '#FFFFFF' : THEME.cobalt;
+          ctx.lineWidth = 1.3 / z;
+          ctx.fillRect(pt.x - size * 0.5, pt.y - size * 0.5, size, size);
+          ctx.strokeRect(pt.x - size * 0.5, pt.y - size * 0.5, size, size);
+        }
+
+        // 4 offset connect ports on non-container nodes
+        if (!isContainer) {
+          const ports = nodeConnectPorts(node, 16 / z);
+          for (const [side, pt] of Object.entries(ports) as Array<
+            ['top' | 'right' | 'bottom' | 'left', Point]
+          >) {
+            const hovered =
+              this.hoveredConnectPort?.nodeId === node.id &&
+              this.hoveredConnectPort.side === side;
+            const r = (hovered ? 6.2 : 5.2) / z;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = hovered ? THEME.cobalt : '#0B0D12';
+            ctx.fill();
+            ctx.lineWidth = 1.3 / z;
+            ctx.strokeStyle = THEME.cobalt;
+            ctx.stroke();
+
+            // Tiny '+' inside port
+            const cr = 2.6 / z;
+            ctx.beginPath();
+            ctx.moveTo(pt.x - cr, pt.y);
+            ctx.lineTo(pt.x + cr, pt.y);
+            ctx.moveTo(pt.x, pt.y - cr);
+            ctx.lineTo(pt.x, pt.y + cr);
+            ctx.strokeStyle = hovered ? '#FFFFFF' : THEME.cobalt;
+            ctx.lineWidth = 1.2 / z;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // Selected edge: bendable waypoint & segment midpoint handles
+    if (this.overlay.selectedEdgeId) {
+      const edge = diagram.edges.find((e) => e.id === this.overlay.selectedEdgeId);
+      const rel = edge ? project.relations[edge.relation_id] : undefined;
+      if (edge && rel) {
+        const src = nodeByEl.get(rel.source_id);
+        const dst = nodeByEl.get(rel.target_id);
+        const isSeq =
+          rel.kind === 'sync_message' ||
+          rel.kind === 'async_message' ||
+          rel.kind === 'return_message' ||
+          rel.kind === 'create_message' ||
+          rel.kind === 'destroy_message';
+        if (src && dst && !isSeq) {
+          const pts = computeEdgePolyline(src, dst, edge, false, parallelOffsets.get(edge.id) ?? 0);
+          ctx.save();
+
+          // Alignment snap guides during waypoint drag
+          if (this.interaction?.mode === 'drag_waypoint' && this.interaction.edgeId === edge.id) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+            ctx.lineWidth = 1 / z;
+            ctx.setLineDash([4 / z, 4 / z]);
+            if (this.interaction.snapGuideX !== null) {
+              ctx.beginPath();
+              ctx.moveTo(this.interaction.snapGuideX, -4000);
+              ctx.lineTo(this.interaction.snapGuideX, 4000);
+              ctx.stroke();
+            }
+            if (this.interaction.snapGuideY !== null) {
+              ctx.beginPath();
+              ctx.moveTo(-4000, this.interaction.snapGuideY);
+              ctx.lineTo(4000, this.interaction.snapGuideY);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // Hollow cyan diamond midpoint handles on long segments
+          const dr = 4.6 / z;
+          for (let i = 0; i < pts.length - 1; i++) {
+            const a = pts[i]!;
+            const b = pts[i + 1]!;
+            if (Math.hypot(b.x - a.x, b.y - a.y) < 26 / z) continue;
+            const mx = (a.x + b.x) * 0.5;
+            const my = (a.y + b.y) * 0.5;
+            ctx.beginPath();
+            ctx.moveTo(mx, my - dr);
+            ctx.lineTo(mx + dr, my);
+            ctx.lineTo(mx, my + dr);
+            ctx.lineTo(mx - dr, my);
+            ctx.closePath();
+            ctx.fillStyle = '#0B0D12';
+            ctx.fill();
+            ctx.lineWidth = 1.4 / z;
+            ctx.strokeStyle = THEME.cyan;
+            ctx.stroke();
+          }
+
+          // Solid cobalt circles for existing waypoints
+          const wr = 5.5 / z;
+          for (const wp of edge.waypoints) {
+            ctx.beginPath();
+            ctx.arc(wp.x, wp.y, wr, 0, Math.PI * 2);
+            ctx.fillStyle = THEME.cobalt;
+            ctx.fill();
+            ctx.lineWidth = 1.5 / z;
+            ctx.strokeStyle = '#F8FAFC';
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+    }
+  }
+
   private drawAllEdges(
     ctx: CanvasRenderingContext2D,
     project: Project,
@@ -603,7 +806,9 @@ export class NodusCanvasEngine {
     nodeByEl: Map<string, DiagramNode>,
     light: boolean,
     withOverlays: boolean,
+    parallelOffsets?: Map<string, number>,
   ): void {
+    const offsets = parallelOffsets ?? computeParallelEdgeOffsets(diagram, project.relations);
     const diffEdgeMap = new Map<string, string>();
     if (withOverlays && this.overlay.gitDiff) {
       for (const ed of this.overlay.gitDiff.edge_diffs) {
@@ -662,6 +867,7 @@ export class NodusCanvasEngine {
         opacity,
         withOverlays && this.overlay.selectedEdgeId === edge.id,
         light,
+        offsets.get(edge.id) ?? 0,
       );
     }
   }
@@ -779,24 +985,153 @@ export class NodusCanvasEngine {
     return null;
   }
 
-  private hitTestSelectedAnchor(world: Point): { node: DiagramNode; pt: Point } | null {
-    if (!this.diagram) return null;
-    for (const nid of this.overlay.selectedNodeIds) {
-      const node = this.diagram.nodes.find((n) => n.id === nid);
-      if (!node) continue;
-      for (const pt of Object.values(nodeAnchorPoints(node))) {
-        if (Math.hypot(world.x - pt.x, world.y - pt.y) <= 10 / this.camera.zoom) {
-          return { node, pt };
-        }
+  private minSizeForElement(el: Element | undefined): { minW: number; minH: number; keepAspect: boolean } {
+    switch (el?.kind.type) {
+      case 'bpmn_event':
+        return { minW: 28, minH: 28, keepAspect: true };
+      case 'bpmn_gateway':
+        return { minW: 36, minH: 36, keepAspect: true };
+      case 'bpmn_task':
+        return { minW: 100, minH: 52, keepAspect: false };
+      case 'class':
+      case 'abstract_class':
+      case 'interface':
+      case 'enum':
+        return { minW: 140, minH: 70, keepAspect: false };
+      case 'pool':
+        return { minW: 280, minH: 160, keepAspect: false };
+      case 'swimlane':
+        return { minW: 240, minH: 100, keepAspect: false };
+      case 'note':
+        return { minW: 110, minH: 64, keepAspect: false };
+      default:
+        return { minW: 60, minH: 44, keepAspect: false };
+    }
+  }
+
+  private hitTestResizeHandle(world: Point): { node: DiagramNode; handle: ResizeHandle } | null {
+    if (!this.diagram || this.overlay.selectedNodeIds.length !== 1) return null;
+    const node = this.diagram.nodes.find((n) => n.id === this.overlay.selectedNodeIds[0]);
+    if (!node) return null;
+    const rad = 8.5 / this.camera.zoom;
+    const handles = nodeResizeHandles(node);
+    for (const [handle, pt] of Object.entries(handles) as Array<[ResizeHandle, Point]>) {
+      if (Math.hypot(world.x - pt.x, world.y - pt.y) <= rad) {
+        return { node, handle };
       }
     }
     return null;
+  }
+
+  private hitTestConnectPort(
+    world: Point,
+  ): { node: DiagramNode; side: 'top' | 'right' | 'bottom' | 'left'; anchorPt: Point } | null {
+    if (!this.diagram || !this.project || this.overlay.selectedNodeIds.length !== 1) return null;
+    const node = this.diagram.nodes.find((n) => n.id === this.overlay.selectedNodeIds[0]);
+    if (!node) return null;
+    const el = this.project.elements[node.element_id];
+    const isContainer =
+      el &&
+      (el.kind.type === 'pool' ||
+        el.kind.type === 'swimlane' ||
+        el.kind.type === 'system_boundary' ||
+        el.kind.type === 'package_node' ||
+        el.kind.type === 'combined_fragment');
+    if (isContainer) return null;
+    const ports = nodeConnectPorts(node, 16 / this.camera.zoom);
+    const anchors = nodeAnchorPoints(node);
+    const rad = 9.5 / this.camera.zoom;
+    for (const [side, pt] of Object.entries(ports) as Array<
+      ['top' | 'right' | 'bottom' | 'left', Point]
+    >) {
+      if (Math.hypot(world.x - pt.x, world.y - pt.y) <= rad) {
+        return { node, side, anchorPt: anchors[side] };
+      }
+    }
+    return null;
+  }
+
+  private hitTestSelectedEdgeWaypoint(
+    world: Point,
+  ): { edge: Diagram['edges'][number]; index: number } | null {
+    if (!this.diagram || !this.overlay.selectedEdgeId) return null;
+    const edge = this.diagram.edges.find((e) => e.id === this.overlay.selectedEdgeId);
+    if (!edge) return null;
+    const rad = 8.5 / this.camera.zoom;
+    for (let i = 0; i < edge.waypoints.length; i++) {
+      const wp = edge.waypoints[i]!;
+      if (Math.hypot(world.x - wp.x, world.y - wp.y) <= rad) {
+        return { edge, index: i };
+      }
+    }
+    return null;
+  }
+
+  private hitTestSelectedEdgeMidpoint(world: Point): {
+    edge: Diagram['edges'][number];
+    isOrthogonal: boolean;
+    segmentIndex: number;
+    pts: Point[];
+    mid: Point;
+  } | null {
+    if (!this.diagram || !this.project || !this.overlay.selectedEdgeId) return null;
+    const edge = this.diagram.edges.find((e) => e.id === this.overlay.selectedEdgeId);
+    const rel = edge ? this.project.relations[edge.relation_id] : undefined;
+    if (!edge || !rel) return null;
+    const isSeq =
+      rel.kind === 'sync_message' ||
+      rel.kind === 'async_message' ||
+      rel.kind === 'return_message' ||
+      rel.kind === 'create_message' ||
+      rel.kind === 'destroy_message';
+    if (isSeq) return null;
+    const src = this.diagram.nodes.find((n) => n.element_id === rel.source_id);
+    const dst = this.diagram.nodes.find((n) => n.element_id === rel.target_id);
+    if (!src || !dst) return null;
+    const parallelOffsets = computeParallelEdgeOffsets(this.diagram, this.project.relations);
+    const pts = computeEdgePolyline(src, dst, edge, false, parallelOffsets.get(edge.id) ?? 0);
+    const rad = 8.5 / this.camera.zoom;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i]!;
+      const b = pts[i + 1]!;
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 26 / this.camera.zoom) continue;
+      const mx = (a.x + b.x) * 0.5;
+      const my = (a.y + b.y) * 0.5;
+      if (Math.hypot(world.x - mx, world.y - my) <= rad) {
+        return {
+          edge,
+          isOrthogonal: edge.routing === 'orthogonal',
+          segmentIndex: i,
+          pts,
+          mid: { x: mx, y: my },
+        };
+      }
+    }
+    return null;
+  }
+
+  private cursorForResizeHandle(h: ResizeHandle): string {
+    switch (h) {
+      case 'nw':
+      case 'se':
+        return 'nwse-resize';
+      case 'ne':
+      case 'sw':
+        return 'nesw-resize';
+      case 'n':
+      case 's':
+        return 'ns-resize';
+      case 'e':
+      case 'w':
+        return 'ew-resize';
+    }
   }
 
   private hitTestEdge(world: Point): { edgeId: string; relationId: string; isSeq: boolean } | null {
     if (!this.diagram || !this.project) return null;
     const nodeByEl = new Map<string, DiagramNode>();
     for (const n of this.diagram.nodes) nodeByEl.set(n.element_id, n);
+    const parallelOffsets = computeParallelEdgeOffsets(this.diagram, this.project.relations);
 
     for (const edge of this.diagram.edges) {
       const rel = this.project.relations[edge.relation_id];
@@ -808,7 +1143,7 @@ export class NodusCanvasEngine {
         rel.kind === 'sync_message' ||
         rel.kind === 'async_message' ||
         rel.kind === 'return_message';
-      const pts = computeEdgePolyline(src, dst, edge, isSeq);
+      const pts = computeEdgePolyline(src, dst, edge, isSeq, parallelOffsets.get(edge.id) ?? 0);
       if (distanceToPolyline(world, pts) <= 8 / this.camera.zoom) {
         return { edgeId: edge.id, relationId: rel.id, isSeq };
       }
@@ -848,16 +1183,88 @@ export class NodusCanvasEngine {
       return;
     }
 
-    // Check magnetic anchor dot on selected node
-    const anchor = this.hitTestSelectedAnchor(world);
-    if (anchor) {
+    // 1. Selected node resize handle
+    const resizeHit = this.hitTestResizeHandle(world);
+    if (resizeHit) {
+      const el = this.project.elements[resizeHit.node.element_id];
+      const { minW, minH, keepAspect } = this.minSizeForElement(el);
+      this.interaction = {
+        mode: 'resize_node',
+        nodeId: resizeHit.node.id,
+        handle: resizeHit.handle,
+        startWorld: world,
+        initial: {
+          x: resizeHit.node.x,
+          y: resizeHit.node.y,
+          width: resizeHit.node.width,
+          height: resizeHit.node.height,
+        },
+        keepAspect,
+        minW,
+        minH,
+        didResize: false,
+      };
+      return;
+    }
+
+    // 2. Offset magnetic connect port on selected node
+    const portHit = this.hitTestConnectPort(world);
+    if (portHit) {
       this.interaction = {
         mode: 'connect',
-        sourceNodeId: anchor.node.id,
-        sourceElementId: anchor.node.element_id,
-        from: anchor.pt,
+        sourceNodeId: portHit.node.id,
+        sourceElementId: portHit.node.element_id,
+        from: portHit.anchorPt,
         to: world,
       };
+      return;
+    }
+
+    // 3. Selected edge existing waypoint drag
+    const wpHit = this.hitTestSelectedEdgeWaypoint(world);
+    if (wpHit) {
+      this.interaction = {
+        mode: 'drag_waypoint',
+        edgeId: wpHit.edge.id,
+        index: wpHit.index,
+        isOrthogonal: wpHit.edge.routing === 'orthogonal',
+        initialWaypoints: wpHit.edge.waypoints.map((p) => ({ x: p.x, y: p.y })),
+        didMove: false,
+        snapGuideX: null,
+        snapGuideY: null,
+      };
+      return;
+    }
+
+    // 4. Selected edge segment midpoint -> insert waypoint and bend
+    const midHit = this.hitTestSelectedEdgeMidpoint(world);
+    if (midHit) {
+      const initialWaypoints = midHit.edge.waypoints.map((p) => ({ x: p.x, y: p.y }));
+      if (midHit.edge.waypoints.length === 0) {
+        const interior = midHit.pts.slice(1, -1).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+        midHit.edge.waypoints = [
+          ...interior.slice(0, midHit.segmentIndex),
+          { x: Math.round(midHit.mid.x), y: Math.round(midHit.mid.y) },
+          ...interior.slice(midHit.segmentIndex),
+        ];
+      } else {
+        midHit.edge.waypoints = [
+          ...initialWaypoints.slice(0, midHit.segmentIndex),
+          { x: Math.round(midHit.mid.x), y: Math.round(midHit.mid.y) },
+          ...initialWaypoints.slice(midHit.segmentIndex),
+        ];
+      }
+      this.interaction = {
+        mode: 'drag_waypoint',
+        edgeId: midHit.edge.id,
+        index: midHit.segmentIndex,
+        isOrthogonal: midHit.isOrthogonal,
+        initialWaypoints,
+        didMove: true,
+        snapGuideX: null,
+        snapGuideY: null,
+      };
+      this.requestDraw();
       return;
     }
 
@@ -961,6 +1368,42 @@ export class NodusCanvasEngine {
       if (hid !== this.overlay.hoveredNodeId) {
         this.callbacks.onHoverNode?.(hid);
       }
+
+      let nextCursor = this.cursorForTool();
+      let nextHandle: ResizeHandle | null = null;
+      let nextPort: { nodeId: string; side: 'top' | 'right' | 'bottom' | 'left' } | null = null;
+
+      if (this.activeTool === 'select' && !this.spacePanning) {
+        const rh = this.hitTestResizeHandle(world);
+        if (rh) {
+          nextHandle = rh.handle;
+          nextCursor = this.cursorForResizeHandle(rh.handle);
+        } else {
+          const ph = this.hitTestConnectPort(world);
+          if (ph) {
+            nextPort = { nodeId: ph.node.id, side: ph.side };
+            nextCursor = 'crosshair';
+          } else if (this.hitTestSelectedEdgeWaypoint(world) || this.hitTestSelectedEdgeMidpoint(world)) {
+            nextCursor = 'grab';
+          } else if (this.hitTestEdge(world)) {
+            nextCursor = 'pointer';
+          } else if (hovered) {
+            nextCursor = 'move';
+          }
+        }
+      }
+
+      if (this.canvas.style.cursor !== nextCursor) {
+        this.canvas.style.cursor = nextCursor;
+      }
+      const portChanged =
+        (nextPort?.nodeId ?? null) !== (this.hoveredConnectPort?.nodeId ?? null) ||
+        (nextPort?.side ?? null) !== (this.hoveredConnectPort?.side ?? null);
+      if (nextHandle !== this.hoveredHandle || portChanged) {
+        this.hoveredHandle = nextHandle;
+        this.hoveredConnectPort = nextPort;
+        this.requestDraw();
+      }
       return;
     }
 
@@ -971,6 +1414,103 @@ export class NodusCanvasEngine {
         pan_y: this.interaction.initialPan.y + (e.clientY - this.interaction.startScreen.y),
       };
       this.requestDraw();
+      return;
+    }
+
+    if (this.interaction.mode === 'resize_node' && this.diagram) {
+      const interaction = this.interaction;
+      const n = this.diagram.nodes.find((x) => x.id === interaction.nodeId);
+      if (n) {
+        const { handle, startWorld, initial, keepAspect, minW, minH } = this.interaction;
+        const dx = world.x - startWorld.x;
+        const dy = world.y - startWorld.y;
+        if (Math.hypot(dx, dy) > 2) this.interaction.didResize = true;
+
+        let nx = initial.x;
+        let ny = initial.y;
+        let nw = initial.width;
+        let nh = initial.height;
+
+        const hasE = handle.includes('e');
+        const hasW = handle.includes('w');
+        const hasS = handle.includes('s');
+        const hasN = handle.includes('n');
+
+        if (hasE) {
+          nw = Math.max(minW, this.snap(initial.width + dx));
+        } else if (hasW) {
+          const right = initial.x + initial.width;
+          const snappedX = Math.min(right - minW, this.snap(initial.x + dx));
+          nx = snappedX;
+          nw = right - snappedX;
+        }
+        if (hasS) {
+          nh = Math.max(minH, this.snap(initial.height + dy));
+        } else if (hasN) {
+          const bottom = initial.y + initial.height;
+          const snappedY = Math.min(bottom - minH, this.snap(initial.y + dy));
+          ny = snappedY;
+          nh = bottom - snappedY;
+        }
+
+        if (keepAspect) {
+          const side = Math.max(minW, minH, nw, nh);
+          if (hasW) nx = initial.x + initial.width - side;
+          if (hasN) ny = initial.y + initial.height - side;
+          nw = side;
+          nh = side;
+        }
+
+        n.x = nx;
+        n.y = ny;
+        n.width = nw;
+        n.height = nh;
+        this.requestDraw();
+      }
+      return;
+    }
+
+    if (this.interaction.mode === 'drag_waypoint' && this.diagram && this.project) {
+      const interaction = this.interaction;
+      const edge = this.diagram.edges.find((ed) => ed.id === interaction.edgeId);
+      if (edge && edge.waypoints[this.interaction.index]) {
+        this.interaction.didMove = true;
+        let wx = this.snap(world.x);
+        let wy = this.snap(world.y);
+        let guideX: number | null = null;
+        let guideY: number | null = null;
+
+        if (this.interaction.isOrthogonal && !e.altKey) {
+          const rel = this.project.relations[edge.relation_id];
+          const src = rel ? this.diagram.nodes.find((n) => n.element_id === rel.source_id) : undefined;
+          const dst = rel ? this.diagram.nodes.find((n) => n.element_id === rel.target_id) : undefined;
+          if (src && dst) {
+            const pts = computeEdgePolyline(src, dst, edge, false);
+            const prevPt = pts[this.interaction.index];
+            const nextPt = pts[this.interaction.index + 2];
+            const tol = 8 / this.camera.zoom;
+            if (prevPt && Math.abs(wx - prevPt.x) <= tol) {
+              wx = Math.round(prevPt.x);
+              guideX = wx;
+            } else if (nextPt && Math.abs(wx - nextPt.x) <= tol) {
+              wx = Math.round(nextPt.x);
+              guideX = wx;
+            }
+            if (prevPt && Math.abs(wy - prevPt.y) <= tol) {
+              wy = Math.round(prevPt.y);
+              guideY = wy;
+            } else if (nextPt && Math.abs(wy - nextPt.y) <= tol) {
+              wy = Math.round(nextPt.y);
+              guideY = wy;
+            }
+          }
+        }
+
+        edge.waypoints[this.interaction.index] = { x: wx, y: wy };
+        this.interaction.snapGuideX = guideX;
+        this.interaction.snapGuideY = guideY;
+        this.requestDraw();
+      }
       return;
     }
 
@@ -1018,6 +1558,30 @@ export class NodusCanvasEngine {
       return;
     }
 
+    if (inter.mode === 'resize_node') {
+      if (inter.didResize) {
+        const n = this.diagram.nodes.find((x) => x.id === inter.nodeId);
+        if (n) {
+          this.callbacks.onMoveNodes([
+            { nodeId: n.id, x: n.x, y: n.y, width: n.width, height: n.height },
+          ]);
+        }
+      }
+      return;
+    }
+
+    if (inter.mode === 'drag_waypoint') {
+      const edge = this.diagram.edges.find((ed) => ed.id === inter.edgeId);
+      if (edge && inter.didMove) {
+        this.callbacks.onUpdateEdgeWaypoints?.(
+          edge.id,
+          edge.waypoints.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })),
+        );
+      }
+      this.requestDraw();
+      return;
+    }
+
     if (inter.mode === 'move_nodes' && inter.didMove) {
       const updates: Array<{ nodeId: string; x: number; y: number }> = [];
       for (const nid of inter.initialPositions.keys()) {
@@ -1061,6 +1625,19 @@ export class NodusCanvasEngine {
 
   private onDoubleClick = (e: MouseEvent): void => {
     const world = this.screenToWorld(e.clientX, e.clientY);
+    const resizeHit = this.hitTestResizeHandle(world);
+    if (resizeHit) {
+      this.autoSizeNode(resizeHit.node.id);
+      return;
+    }
+    const wpHit = this.hitTestSelectedEdgeWaypoint(world);
+    if (wpHit) {
+      const next = wpHit.edge.waypoints.filter((_, i) => i !== wpHit.index).map((p) => ({ x: p.x, y: p.y }));
+      wpHit.edge.waypoints = next;
+      this.callbacks.onUpdateEdgeWaypoints?.(wpHit.edge.id, next);
+      this.requestDraw();
+      return;
+    }
     const hit = this.hitTestNode(world);
     if (hit) {
       this.callbacks.onDoubleClickNode(hit.id, e.clientX, e.clientY);

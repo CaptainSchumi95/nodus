@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   Pin,
   Plus,
+  SlidersHorizontal,
   Trash2,
   Wand2,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import type {
   XRayImpact,
 } from '../types/nodus';
 import { RelationGlyph } from './RelationGlyph';
+import { ResizeHandle } from './ResizeHandle';
 
 export type InspectorTab = 'element' | 'notes' | 'links' | 'audit';
 
@@ -32,6 +34,11 @@ interface InspectorProps {
   activeTab?: InspectorTab;
   onChangeTab?: (tab: InspectorTab) => void;
   hideCollapsedBar?: boolean;
+  hideAuditTab?: boolean;
+  width?: number;
+  onResize?: (delta: number) => void;
+  onResetWidth?: () => void;
+  onAutoSizeNode?: (nodeId: string) => void;
   project: Project;
   diagram: Diagram | null;
   selectedNodeIds: string[];
@@ -52,6 +59,11 @@ export const Inspector: React.FC<InspectorProps> = ({
   activeTab,
   onChangeTab,
   hideCollapsedBar = false,
+  hideAuditTab = false,
+  width,
+  onResize,
+  onResetWidth,
+  onAutoSizeNode,
   project,
   diagram,
   selectedNodeIds,
@@ -67,7 +79,8 @@ export const Inspector: React.FC<InspectorProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [internalTab, setInternalTab] = useState<InspectorTab>('element');
-  const tab = activeTab ?? internalTab;
+  const rawTab = activeTab ?? internalTab;
+  const tab: InspectorTab = hideAuditTab && rawTab === 'audit' ? 'element' : rawTab;
   const setTab = (next: InspectorTab) => {
     if (onChangeTab) onChangeTab(next);
     else setInternalTab(next);
@@ -88,10 +101,22 @@ export const Inspector: React.FC<InspectorProps> = ({
     );
   }
 
+  const widthStyle = width
+    ? { width, minWidth: width, maxWidth: width }
+    : undefined;
+
   if (viewMode === 'git_diff' && gitDiff) {
     const changed = gitDiff.node_diffs.filter((n) => n.state !== 'unchanged');
     return (
-      <aside className="side-panel right">
+      <aside className="side-panel right" style={widthStyle}>
+        {onResize && onResetWidth && (
+          <ResizeHandle
+            side="left"
+            onResize={(d) => onResize(-d)}
+            onReset={onResetWidth}
+            ariaLabel={t('panel.resizeHint')}
+          />
+        )}
         <div className="panel-header">
           <span>{t('inspector.diffTitle')}</span>
           <button type="button" className="dock-btn" onClick={onToggleCollapse}>
@@ -182,9 +207,20 @@ export const Inspector: React.FC<InspectorProps> = ({
   const relOptions = getLocalizedRelationOptions(locale, diagram?.kind ?? 'class');
 
   return (
-    <aside className="side-panel right">
+    <aside className="side-panel right" style={widthStyle}>
+      {onResize && onResetWidth && (
+        <ResizeHandle
+          side="left"
+          onResize={(d) => onResize(-d)}
+          onReset={onResetWidth}
+          ariaLabel={t('panel.resizeHint')}
+        />
+      )}
       <div className="panel-header">
-        <span>{t('inspector.title')}</span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <SlidersHorizontal size={14} color="var(--accent-cobalt)" />
+          <span>{t('inspector.title')}</span>
+        </span>
         <button type="button" className="dock-btn" onClick={onToggleCollapse}>
           <ChevronRight size={14} />
         </button>
@@ -200,14 +236,16 @@ export const Inspector: React.FC<InspectorProps> = ({
         <button type="button" className={`seg-tab ${tab === 'links' ? 'active' : ''}`} onClick={() => setTab('links')}>
           {t('inspector.tabLinks')}
         </button>
-        <button type="button" className={`seg-tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
-          <span>{t('inspector.tabAudit')}</span>
-          {diagnostics.length > 0 && (
-            <span className="mono" style={{ fontSize: 9.5, color: '#F59E0B' }}>
-              ({diagnostics.length})
-            </span>
-          )}
-        </button>
+        {!hideAuditTab && (
+          <button type="button" className={`seg-tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
+            <span>{t('inspector.tabAudit')}</span>
+            {diagnostics.length > 0 && (
+              <span className="mono" style={{ fontSize: 9.5, color: '#F59E0B' }}>
+                ({diagnostics.length})
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       <div className="panel-scroll">
@@ -676,6 +714,70 @@ export const Inspector: React.FC<InspectorProps> = ({
                   </>
                 )}
 
+                <div style={{ paddingTop: 6, borderTop: '1px solid #232938', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div className="section-label" style={{ marginBottom: 0 }}>
+                    {t('inspector.size')}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="number"
+                      min={24}
+                      max={2400}
+                      className="input-dark mono"
+                      value={Math.round(selectedNode.width)}
+                      onChange={(e) => {
+                        if (!diagram) return;
+                        const w = Number(e.target.value);
+                        if (!Number.isFinite(w) || w < 24) return;
+                        onExecuteCommand({
+                          kind: 'move_resize_node',
+                          diagram_id: diagram.id,
+                          node_id: selectedNode.id,
+                          x: selectedNode.x,
+                          y: selectedNode.y,
+                          width: Math.min(2400, Math.max(24, w)),
+                          height: selectedNode.height,
+                          pinned: true,
+                        });
+                      }}
+                      title="W"
+                    />
+                    <input
+                      type="number"
+                      min={24}
+                      max={2400}
+                      className="input-dark mono"
+                      value={Math.round(selectedNode.height)}
+                      onChange={(e) => {
+                        if (!diagram) return;
+                        const h = Number(e.target.value);
+                        if (!Number.isFinite(h) || h < 24) return;
+                        onExecuteCommand({
+                          kind: 'move_resize_node',
+                          diagram_id: diagram.id,
+                          node_id: selectedNode.id,
+                          x: selectedNode.x,
+                          y: selectedNode.y,
+                          width: selectedNode.width,
+                          height: Math.min(2400, Math.max(24, h)),
+                          pinned: true,
+                        });
+                      }}
+                      title="H"
+                    />
+                    {onAutoSizeNode && (
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        style={{ height: 28, fontSize: 11 }}
+                        onClick={() => onAutoSizeNode(selectedNode.id)}
+                      >
+                        {t('inspector.autoSize')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid #232938' }}>
                   <button
                     type="button"
@@ -778,7 +880,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className="pill-btn"
@@ -799,6 +901,27 @@ export const Inspector: React.FC<InspectorProps> = ({
                     {t('inspector.routing')}:{' '}
                     {selectedEdge.routing === 'orthogonal' ? t('inspector.orthogonal') : t('inspector.straight')}
                   </button>
+                  {selectedEdge.waypoints.length > 0 && (
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() =>
+                        diagram &&
+                        onExecuteCommand({
+                          kind: 'update_diagram_edge',
+                          diagram_id: diagram.id,
+                          edge_id: selectedEdge.id,
+                          routing: null,
+                          source_port: null,
+                          target_port: null,
+                          waypoints: [],
+                          y_position: null,
+                        })
+                      }
+                    >
+                      {t('inspector.resetRouting', { count: selectedEdge.waypoints.length })}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="pill-btn"
@@ -813,6 +936,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                     <Trash2 size={11} />
                     <span>{t('common.delete')}</span>
                   </button>
+                </div>
+                <div style={{ fontSize: 11, color: '#64748B', lineHeight: 1.4 }}>
+                  {t('inspector.edgeRoutingHint')}
                 </div>
               </>
             ) : (

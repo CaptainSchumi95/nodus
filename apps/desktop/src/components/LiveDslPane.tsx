@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Code2, RefreshCw } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DiagramKind } from '../types/nodus';
+import { ResizeHandle } from './ResizeHandle';
 
 interface LiveDslPaneProps {
   diagramId: string;
@@ -11,6 +12,9 @@ interface LiveDslPaneProps {
   fontSize?: number;
   wordWrap?: boolean;
   autoSync?: boolean;
+  width?: number;
+  onResize?: (delta: number) => void;
+  onResetWidth?: () => void;
   onChangeDsl: (nextText: string) => void;
   onApplyDsl?: () => void;
   onRefreshDsl: () => void;
@@ -23,6 +27,9 @@ export const LiveDslPane: React.FC<LiveDslPaneProps> = ({
   fontSize = 12.5,
   wordWrap = false,
   autoSync = true,
+  width,
+  onResize,
+  onResetWidth,
   onChangeDsl,
   onApplyDsl,
   onRefreshDsl,
@@ -57,8 +64,20 @@ export const LiveDslPane: React.FC<LiveDslPaneProps> = ({
     setActiveLine(line);
   };
 
+  const widthStyle = width
+    ? { width, minWidth: width, maxWidth: width }
+    : undefined;
+
   return (
-    <section className="dsl-pane">
+    <section className="dsl-pane" style={widthStyle}>
+      {onResize && onResetWidth && (
+        <ResizeHandle
+          side="right"
+          onResize={onResize}
+          onReset={onResetWidth}
+          ariaLabel={t('panel.resizeHint')}
+        />
+      )}
       <div className="panel-header">
         <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <Code2 size={14} color="var(--accent-cobalt)" />

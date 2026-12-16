@@ -370,8 +370,8 @@ fn layout_bpmn_diagram(project: &mut Project, diagram_id: Uuid, keep_pinned: boo
     let max_col = col.values().copied().max().unwrap_or(0);
     let lane_x = 120.0;
     let header_w = 44.0;
-    let col_step = 155.0;
-    let pool_w = ((max_col + 1) as f64 * col_step + 140.0).max(860.0);
+    let col_step = 236.0;
+    let pool_w = ((max_col + 1) as f64 * col_step + 160.0).max(960.0);
 
     lanes.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal));
     let mut positions = BTreeMap::new();
@@ -387,14 +387,14 @@ fn layout_bpmn_diagram(project: &mut Project, diagram_id: Uuid, keep_pinned: boo
                 .elements
                 .get(&node.element_id)
                 .map(estimate_node_size)
-                .unwrap_or((140.0, 72.0));
-            let x = 140.0 + (c as f64) * col_step + (140.0 - w) * 0.5;
-            let y = 140.0 + (row as f64) * 110.0 + (72.0 - h) * 0.5;
+                .unwrap_or((160.0, 76.0));
+            let x = 140.0 + (c as f64) * col_step + (184.0 - w).max(0.0) * 0.5;
+            let y = 140.0 + (row as f64) * 132.0 + (76.0 - h) * 0.5;
             positions.insert(node.element_id, (x, y, w, h));
         }
     } else {
         for lane in &lanes {
-            let lh = lane.height.max(150.0);
+            let lh = lane.height.max(172.0);
             positions.insert(lane.element_id, (lane_x, y_cursor, pool_w, lh));
             lane_bounds.insert(lane.id, (y_cursor, lh));
             y_cursor += lh;
@@ -413,14 +413,14 @@ fn layout_bpmn_diagram(project: &mut Project, diagram_id: Uuid, keep_pinned: boo
             let (ly, lh) = node
                 .parent_node_id
                 .and_then(|pid| lane_bounds.get(&pid).copied())
-                .unwrap_or((80.0, 170.0));
+                .unwrap_or((80.0, 172.0));
             let (w, h) = project
                 .elements
                 .get(&node.element_id)
                 .map(estimate_node_size)
-                .unwrap_or((140.0, 72.0));
-            let x = lane_x + header_w + 36.0 + (c as f64) * col_step + (140.0 - w).max(0.0) * 0.5;
-            let y = ly + (lh - h) * 0.5 + (sub_row as f64) * 86.0 - if sub_row > 0 { 30.0 } else { 0.0 };
+                .unwrap_or((160.0, 76.0));
+            let x = lane_x + header_w + 36.0 + (c as f64) * col_step + (184.0 - w).max(0.0) * 0.5;
+            let y = ly + (lh - h) * 0.5 + (sub_row as f64) * 104.0 - if sub_row > 0 { 36.0 } else { 0.0 };
             positions.insert(node.element_id, (x, y, w, h));
         }
     }

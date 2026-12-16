@@ -212,3 +212,88 @@ async fn mcp_bpmn_lane_boundary_guard_and_note() {
         .values()
         .any(|r| r.kind == nodus_core::model::RelationKind::NoteLink));
 }
+
+#[tokio::test]
+async fn mcp_batch_tools_builds_bpmn_atomically_and_reports_failing_index() {
+    let proj = nodus_core::model::Project::new("Empty");
+    let engine = EngineState::shared(proj, None, false);
+
+    // Atomic creation via batch_tools single tool call
+    let ok_resp = handle_json_rpc(
+        &engine,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "batch_tools",
+                "arguments": {
+                    "calls": [
+                        { "name": "create_diagram", "arguments": { "name": "Check-in", "kind": "bpmn" } },
+                        { "name": "create_bpmn_node", "arguments": { "name": "Start", "node_kind": "event", "sub_kind": "start", "diagram": "Check-in" } },
+                        { "name": "create_bpmn_node", "arguments": { "name": "Vydať kľúč", "node_kind": "task", "sub_kind": "manual", "diagram": "Check-in" } },
+                        { "name": "connect_nodes", "arguments": { "source": "Start", "target": "Vydať kľúč", "relation_kind": "sequence_flow", "diagram": "Check-in" } },
+                        { "name": "auto_layout", "arguments": { "diagram": "Check-in" } }
+                    ]
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_resp["result"]["isError"], false);
+    {
+        let st = engine.read().await;
+        let diag = st.bus.project().find_diagram_by_name_or_slug("Check-in").unwrap();
+        assert_eq!(diag.nodes.len(), 2);
+        assert_eq!(diag.edges.len(), 1);
+    }
+
+    // Compact get_diagram succeeds
+    let compact_resp = handle_json_rpc(
+        &engine,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "get_diagram",
+                "arguments": { "diagram": "Check-in", "compact": true }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(compact_resp["result"]["isError"], false);
+
+    // Failing second sub-call rolls back the entire batch and reports call #1
+    let err_resp = handle_json_rpc(
+        &engine,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "batch_tools",
+                "arguments": {
+                    "calls": [
+                        { "name": "create_bpmn_node", "arguments": { "name": "ShouldRollback", "node_kind": "task", "diagram": "Check-in" } },
+                        { "name": "connect_nodes", "arguments": { "source": "ShouldRollback", "target": "NonExistent", "relation_kind": "sequence_flow", "diagram": "Check-in" } }
+                    ]
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(err_resp["result"]["isError"], true);
+    let err_txt = err_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(err_txt.contains("batch_tools call #1"));
+    assert!(engine
+        .read()
+        .await
+        .bus
+        .project()
+        .find_element_by_name("ShouldRollback")
+        .is_none());
+}

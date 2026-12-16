@@ -5,12 +5,10 @@ import type { CopilotUiAttachment } from '../types/nodus';
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export const MAX_PDF_PAGES = 150;
-export const MAX_ALL_PAGE_RENDERS = 30;
-export const MAX_DIAGRAM_RENDERS_LARGE_PDF = 40;
+export const MAX_DIAGRAM_RENDERS = 36;
 export const MAX_STANDALONE_IMAGES = 50;
 
-const PDF_IMAGE_BUDGET_CHARS = 18_000_000;
-const DIAGRAM_PNG_CHAR_LIMIT = 800_000;
+const PDF_IMAGE_BUDGET_CHARS = 12_000_000;
 const STANDALONE_IMG_DIM = 2200;
 const STANDALONE_PNG_CHAR_LIMIT = 3_400_000;
 
@@ -92,9 +90,11 @@ function extractTextFromItems(items: unknown[]): string {
   return lines.join('\n').trim();
 }
 
-async function detectDiagramPage(page: PDFPageProxy, extractedText: string): Promise<boolean> {
-  if (extractedText.length < 40) {
-    return true;
+type PdfImageTier = 'high' | 'low' | 'none';
+
+async function detectDiagramPageTier(page: PDFPageProxy, extractedText: string): Promise<PdfImageTier> {
+  if (extractedText.length < 60) {
+    return 'high';
   }
   try {
     const opList = await page.getOperatorList();
@@ -111,15 +111,22 @@ async function detectDiagramPage(page: PDFPageProxy, extractedText: string): Pro
         pathOps += 1;
       }
     }
-    return imageOps > 0 || (pathOps >= 35 && extractedText.length < 2200);
+    if (imageOps >= 2) return 'high';
+    if (imageOps === 1) {
+      if (extractedText.length >= 1400) return 'none';
+      if (extractedText.length >= 700) return 'low';
+      return 'high';
+    }
+    if (pathOps >= 90 && extractedText.length < 900) return 'high';
+    return 'none';
   } catch {
-    return true;
+    return 'high';
   }
 }
 
 async function renderPdfPage(
   page: PDFPageProxy,
-  highDetail: boolean,
+  tier: 'high' | 'low',
   tightBudget: boolean,
 ): Promise<{
   preview_url: string;
@@ -130,8 +137,8 @@ async function renderPdfPage(
 } | null> {
   const baseVp = page.getViewport({ scale: 1.0 });
   const maxSide = Math.max(baseVp.width, baseVp.height, 1);
-  const targetMaxDim = highDetail ? (tightBudget ? 1200 : 1500) : 960;
-  const maxScale = highDetail ? 2.0 : 1.25;
+  const targetMaxDim = tier === 'high' ? (tightBudget ? 1120 : 1360) : 820;
+  const maxScale = tier === 'high' ? 1.85 : 1.15;
   const scale = Math.max(0.45, Math.min(maxScale, targetMaxDim / maxSide));
   const vp = page.getViewport({ scale });
 
@@ -146,17 +153,8 @@ async function renderPdfPage(
 
   await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
 
-  let dataUrl = '';
-  if (highDetail && !tightBudget) {
-    dataUrl = canvas.toDataURL('image/png');
-    if (dataUrl.length > DIAGRAM_PNG_CHAR_LIMIT) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-    }
-  } else if (highDetail) {
-    dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-  } else {
-    dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-  }
+  const quality = tier === 'high' ? (tightBudget ? 0.74 : 0.82) : 0.7;
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
 
   const { mime_type, data_base64 } = stripDataUrl(dataUrl);
   return {
@@ -196,44 +194,38 @@ async function processPdfFile(
     pageNum: number;
     page: PDFPageProxy;
     extractedText: string;
-    isDiagramPage: boolean;
+    tier: PdfImageTier;
   }
 
-  // Pass 1: extract selectable text and classify diagram vs text pages across the whole PDF
+  // Pass 1: extract selectable text and classify diagram vs text/table pages across the whole PDF
   const metas: PageMeta[] = [];
   for (let pageNum = 1; pageNum <= pageLimit; pageNum++) {
     onProgress?.({ fileName: file.name, page: pageNum, total: pageLimit });
     const page = await pdf.getPage(pageNum);
     const textContent = await page.getTextContent();
     const extractedText = extractTextFromItems(textContent.items as unknown[]);
-    const isDiagramPage = await detectDiagramPage(page, extractedText);
-    metas.push({ pageNum, page, extractedText, isDiagramPage });
+    const tier = await detectDiagramPageTier(page, extractedText);
+    metas.push({ pageNum, page, extractedText, tier });
   }
 
-  // Pass 2: render images (all pages when <= 30 pages; diagram pages on larger PDFs) within byte budget
-  const renderAllPages = pageLimit <= MAX_ALL_PAGE_RENDERS;
+  // Pass 2: render images only for diagram/scanned pages within count and byte budgets
   let diagramRenderCount = 0;
   let usedChars = 0;
 
   for (const meta of metas) {
-    const shouldTryRender = renderAllPages
-      ? true
-      : meta.isDiagramPage && diagramRenderCount < MAX_DIAGRAM_RENDERS_LARGE_PDF;
-
+    const isDiagram = meta.tier !== 'none';
     const overBudget = usedChars >= PDF_IMAGE_BUDGET_CHARS;
     const tightBudget = usedChars >= PDF_IMAGE_BUDGET_CHARS * 0.65;
     const allowImage =
-      shouldTryRender &&
-      !overBudget &&
-      (meta.isDiagramPage || !tightBudget);
+      isDiagram &&
+      diagramRenderCount < MAX_DIAGRAM_RENDERS &&
+      !overBudget;
 
     let rendered: Awaited<ReturnType<typeof renderPdfPage>> = null;
-    if (allowImage) {
-      if (meta.isDiagramPage) {
-        diagramRenderCount += 1;
-      }
+    if (allowImage && meta.tier !== 'none') {
+      diagramRenderCount += 1;
       onProgress?.({ fileName: file.name, page: meta.pageNum, total: pageLimit });
-      rendered = await renderPdfPage(meta.page, meta.isDiagramPage, tightBudget);
+      rendered = await renderPdfPage(meta.page, meta.tier, tightBudget);
       if (rendered) {
         usedChars += rendered.data_base64.length;
       }
@@ -244,13 +236,13 @@ async function processPdfFile(
       kind: 'pdf',
       group_id: groupId,
       source_name: file.name,
-      is_diagram_page: meta.isDiagramPage,
+      is_diagram_page: isDiagram,
       name: `${file.name} (p.${meta.pageNum}/${totalPages})`,
       mime_type: rendered ? rendered.mime_type : 'text/plain',
       data_base64: rendered ? rendered.data_base64 : '',
       preview_url: rendered ? rendered.preview_url : '',
       extracted_text: meta.extractedText || undefined,
-      image_detail: rendered ? (meta.isDiagramPage ? 'high' : 'low') : undefined,
+      image_detail: rendered && meta.tier !== 'none' ? meta.tier : undefined,
       page_number: meta.pageNum,
       total_pages: totalPages,
       width: rendered?.width,

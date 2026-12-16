@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Layers,
   LayoutTemplate,
   Play,
   Plus,
@@ -25,6 +26,7 @@ import type {
   ViewMode,
   VisualDiffReport,
 } from '../types/nodus';
+import { ResizeHandle } from './ResizeHandle';
 
 export type ExplorerTab = 'model' | 'files';
 
@@ -34,6 +36,10 @@ interface WorkspaceExplorerProps {
   activeTab?: ExplorerTab;
   onChangeTab?: (tab: ExplorerTab) => void;
   hideCollapsedBar?: boolean;
+  dedicatedMode?: boolean;
+  width?: number;
+  onResize?: (delta: number) => void;
+  onResetWidth?: () => void;
   project: Project;
   activeDiagram: Diagram | null;
   workspaceDir: string | null;
@@ -65,6 +71,10 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   activeTab,
   onChangeTab,
   hideCollapsedBar = false,
+  dedicatedMode = false,
+  width,
+  onResize,
+  onResetWidth,
   project,
   activeDiagram,
   workspaceDir,
@@ -143,10 +153,22 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
     );
   }
 
+  const widthStyle = width
+    ? { width, minWidth: width, maxWidth: width }
+    : undefined;
+
   if (viewMode === 'git_diff') {
     const changedNodes = (gitDiff?.node_diffs ?? []).filter((n) => n.state !== 'unchanged');
     return (
-      <aside className="side-panel">
+      <aside className="side-panel" style={widthStyle}>
+        {onResize && onResetWidth && (
+          <ResizeHandle
+            side="right"
+            onResize={onResize}
+            onReset={onResetWidth}
+            ariaLabel={t('panel.resizeHint')}
+          />
+        )}
         <div className="panel-header">
           <span>{t('explorer.changes', { count: changedNodes.length })}</span>
           <button type="button" className="dock-btn" onClick={onToggleCollapse}>
@@ -249,43 +271,73 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   };
 
   return (
-    <aside className="side-panel">
+    <aside className="side-panel" style={widthStyle}>
+      {onResize && onResetWidth && (
+        <ResizeHandle
+          side="right"
+          onResize={onResize}
+          onReset={onResetWidth}
+          ariaLabel={t('panel.resizeHint')}
+        />
+      )}
       <div className="panel-header">
-        <span>{t('explorer.title')}</span>
+        {dedicatedMode ? (
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            {tab === 'model' ? (
+              <Layers size={14} color="var(--accent-cobalt)" />
+            ) : (
+              <Folder size={14} color="#38BDF8" />
+            )}
+            <span>{tab === 'model' ? t('explorer.modelTitle') : t('explorer.filesTitle')}</span>
+          </span>
+        ) : (
+          <span>{t('explorer.title')}</span>
+        )}
         <div style={{ display: 'flex', gap: 2 }}>
-          <button type="button" className="dock-btn" onClick={onNewProject} title={t('topbar.newProject')}>
-            <FilePlus2 size={13} />
-          </button>
-          <button type="button" className="dock-btn" onClick={onNewDiagram} title={t('topbar.newDiagramBtn')}>
-            <LayoutTemplate size={13} />
-          </button>
+          {(!dedicatedMode || tab === 'model') && (
+            <>
+              <button type="button" className="dock-btn" onClick={onNewProject} title={t('topbar.newProject')}>
+                <FilePlus2 size={13} />
+              </button>
+              <button type="button" className="dock-btn" onClick={onNewDiagram} title={t('topbar.newDiagramBtn')}>
+                <LayoutTemplate size={13} />
+              </button>
+            </>
+          )}
+          {dedicatedMode && tab === 'files' && (
+            <button type="button" className="dock-btn" onClick={onOpenWorkspace} title={t('topbar.openFolder')}>
+              <FolderOpen size={13} />
+            </button>
+          )}
           <button type="button" className="dock-btn" onClick={onToggleCollapse} title={t('explorer.collapse')}>
             <ChevronLeft size={14} />
           </button>
         </div>
       </div>
 
-      <div className="seg-tabs">
-        <button
-          type="button"
-          className={`seg-tab ${tab === 'model' ? 'active' : ''}`}
-          onClick={() => setTab('model')}
-        >
-          {t('explorer.modelTab')}
-        </button>
-        <button
-          type="button"
-          className={`seg-tab ${tab === 'files' ? 'active' : ''}`}
-          onClick={() => setTab('files')}
-        >
-          <span>{t('explorer.filesTab')}</span>
-          {gitFiles.length > 0 && (
-            <span className="mono" style={{ fontSize: 9.5, color: '#F59E0B' }}>
-              ({gitFiles.length})
-            </span>
-          )}
-        </button>
-      </div>
+      {!dedicatedMode && (
+        <div className="seg-tabs">
+          <button
+            type="button"
+            className={`seg-tab ${tab === 'model' ? 'active' : ''}`}
+            onClick={() => setTab('model')}
+          >
+            {t('explorer.modelTab')}
+          </button>
+          <button
+            type="button"
+            className={`seg-tab ${tab === 'files' ? 'active' : ''}`}
+            onClick={() => setTab('files')}
+          >
+            <span>{t('explorer.filesTab')}</span>
+            {gitFiles.length > 0 && (
+              <span className="mono" style={{ fontSize: 9.5, color: '#F59E0B' }}>
+                ({gitFiles.length})
+              </span>
+            )}
+          </button>
+        </div>
+      )}
 
       {tab === 'model' ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

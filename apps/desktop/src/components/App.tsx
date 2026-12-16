@@ -34,6 +34,8 @@ import type {
   CopilotConfig,
   CopilotMessage,
   CopilotProvider,
+  CopilotStatusEvent,
+  CopilotTraceItem,
   CopilotUiAttachment,
   Diagram,
   DiagramKind,
@@ -44,6 +46,7 @@ import type {
   McpCommandInfo,
   ModelOption,
   Package,
+  PlanStep,
   QuickFix,
   RelationKind,
   UpdateStatus,
@@ -53,13 +56,14 @@ import type {
 } from '../types/nodus';
 import { ActivityRail } from './ActivityRail';
 import { AiCopilotDrawer } from './AiCopilotDrawer';
+import { AuditPanel } from './AuditPanel';
 import { buildCleanWireMessages, isProviderConnected } from '../utils/models';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ExportModal } from './ExportModal';
 import { FloatingDock } from './FloatingDock';
 import { GitModal } from './GitModal';
-import { Inspector, type InspectorTab } from './Inspector';
+import { Inspector } from './Inspector';
 import { LiveDslPane } from './LiveDslPane';
 import { McpPopover } from './McpPopover';
 import { Minimap } from './Minimap';
@@ -75,6 +79,53 @@ import { ZenOverlay } from './ZenOverlay';
 
 const COPILOT_STORAGE_KEY = 'nodus.copilot.config';
 const RECENT_WS_KEY = 'nodus.recent.workspaces';
+const PANEL_WIDTHS_KEY = 'nodus.panel.widths.v1';
+
+type PanelKey = 'left' | 'dsl' | 'inspector' | 'audit' | 'ai';
+
+const DEFAULT_PANEL_WIDTHS: Record<PanelKey, number> = {
+  left: 248,
+  dsl: 380,
+  inspector: 304,
+  audit: 320,
+  ai: 400,
+};
+
+const PANEL_WIDTH_LIMITS: Record<PanelKey, [number, number]> = {
+  left: [195, 520],
+  dsl: [240, 720],
+  inspector: [250, 560],
+  audit: [260, 560],
+  ai: [310, 720],
+};
+
+function clampPanelWidth(key: PanelKey, val: number): number {
+  const [min, max] = PANEL_WIDTH_LIMITS[key];
+  return Math.round(Math.max(min, Math.min(max, val)));
+}
+
+function loadPanelWidths(): Record<PanelKey, number> {
+  try {
+    const raw = localStorage.getItem(PANEL_WIDTHS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Record<PanelKey, number>>;
+      return {
+        left: typeof parsed.left === 'number' ? clampPanelWidth('left', parsed.left) : DEFAULT_PANEL_WIDTHS.left,
+        dsl: typeof parsed.dsl === 'number' ? clampPanelWidth('dsl', parsed.dsl) : DEFAULT_PANEL_WIDTHS.dsl,
+        inspector:
+          typeof parsed.inspector === 'number'
+            ? clampPanelWidth('inspector', parsed.inspector)
+            : DEFAULT_PANEL_WIDTHS.inspector,
+        audit:
+          typeof parsed.audit === 'number' ? clampPanelWidth('audit', parsed.audit) : DEFAULT_PANEL_WIDTHS.audit,
+        ai: typeof parsed.ai === 'number' ? clampPanelWidth('ai', parsed.ai) : DEFAULT_PANEL_WIDTHS.ai,
+      };
+    }
+  } catch {
+    // ignore invalid storage
+  }
+  return { ...DEFAULT_PANEL_WIDTHS };
+}
 
 function loadCopilotConfig(): CopilotConfig {
   try {
@@ -153,12 +204,19 @@ export const App: React.FC = () => {
 
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>('model');
-  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('element');
-  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [rightPanel, setRightPanel] = useState<'inspector' | 'ai' | 'audit' | null>('inspector');
+  const [panelWidths, setPanelWidths] = useState<Record<PanelKey, number>>(loadPanelWidths);
   const [copilotConfig, setCopilotConfig] = useState<CopilotConfig>(loadCopilotConfig);
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
   const [copilotBusy, setCopilotBusy] = useState(false);
+  const [copilotStatus, setCopilotStatus] = useState<CopilotStatusEvent | null>(null);
+  const [liveSteps, setLiveSteps] = useState<PlanStep[]>([]);
+  const [liveTrace, setLiveTrace] = useState<CopilotTraceItem[]>([]);
+  const [streamingDraft, setStreamingDraft] = useState('');
+  const [busyStartedAt, setBusyStartedAt] = useState<number | null>(null);
+  const liveStepsRef = useRef<PlanStep[]>([]);
+  const liveTraceRef = useRef<CopilotTraceItem[]>([]);
+  const busyStartedAtRef = useRef<number | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authBusy, setAuthBusy] = useState<string | null>(null);
   const [mcpClients, setMcpClients] = useState<McpClientStatus[]>([]);
@@ -726,6 +784,116 @@ export const App: React.FC = () => {
     };
   }, [refreshState]);
 
+  useEffect(() => {
+    let unsub: (() => void) | null = null;
+    bridge
+      .subscribeCopilotStatus((ev) => {
+        if (ev.phase === 'done') {
+          setCopilotStatus(null);
+          return;
+        }
+        if (ev.phase === 'text_delta') {
+          if (ev.detail) {
+            setStreamingDraft((prev) => prev + ev.detail);
+          }
+          setCopilotStatus((prev) => ({
+            ...ev,
+            focus: ev.focus ?? prev?.focus,
+          }));
+          return;
+        }
+        if (ev.phase === 'thinking') {
+          setStreamingDraft('');
+          setCopilotStatus((prev) => ({
+            ...ev,
+            focus: ev.focus ?? prev?.focus,
+          }));
+          return;
+        }
+        if (ev.phase === 'progress') {
+          if (ev.steps) {
+            liveStepsRef.current = ev.steps;
+            setLiveSteps(ev.steps);
+          }
+          if (ev.note) {
+            const entry: CopilotTraceItem = {
+              id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              kind: 'note',
+              text: ev.note,
+              turn: ev.turn,
+            };
+            liveTraceRef.current = [...liveTraceRef.current.slice(-24), entry];
+            setLiveTrace(liveTraceRef.current);
+          }
+          setCopilotStatus((prev) => ({
+            ...ev,
+            focus: ev.focus ?? prev?.focus,
+          }));
+          return;
+        }
+        if (ev.phase === 'note' && ev.note) {
+          const entry: CopilotTraceItem = {
+            id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: 'note',
+            text: ev.note,
+            turn: ev.turn,
+          };
+          liveTraceRef.current = [...liveTraceRef.current.slice(-24), entry];
+          setLiveTrace(liveTraceRef.current);
+          return;
+        }
+        if (ev.phase === 'tool' && ev.detail) {
+          const entry: CopilotTraceItem = {
+            id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: 'tool',
+            text: ev.detail,
+            turn: ev.turn,
+          };
+          liveTraceRef.current = [...liveTraceRef.current.slice(-24), entry];
+          setLiveTrace(liveTraceRef.current);
+        }
+        setCopilotStatus((prev) => ({
+          ...ev,
+          focus: ev.focus ?? prev?.focus,
+        }));
+      })
+      .then((fn) => {
+        unsub = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unsub?.();
+    };
+  }, []);
+
+  const resizePanel = useCallback((key: PanelKey, delta: number) => {
+    setPanelWidths((prev) => {
+      const nextWidth = clampPanelWidth(key, prev[key] + delta);
+      if (nextWidth === prev[key]) return prev;
+      const next = { ...prev, [key]: nextWidth };
+      try {
+        localStorage.setItem(PANEL_WIDTHS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota
+      }
+      return next;
+    });
+  }, []);
+
+  const resetPanelWidth = useCallback((key: PanelKey) => {
+    setPanelWidths((prev) => {
+      const def = DEFAULT_PANEL_WIDTHS[key];
+      if (prev[key] === def) return prev;
+      const next = { ...prev, [key]: def };
+      try {
+        localStorage.setItem(PANEL_WIDTHS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota
+      }
+      return next;
+    });
+  }, []);
+
   const loadDslForDiagram = useCallback(async (diagramId: string) => {
     try {
       const text = await bridge.getDiagramDsl(diagramId);
@@ -910,9 +1078,7 @@ export const App: React.FC = () => {
           signature: sig,
         });
         setSelectedNodeIds([node.id]);
-        setCopilotOpen(false);
-        setInspectorTab('element');
-        setInspectorCollapsed(false);
+        setRightPanel('inspector');
         setActiveTool('select');
         return;
       }
@@ -1349,6 +1515,19 @@ export const App: React.FC = () => {
         await bridge.executeBatch('Move diagram nodes', cmds);
         await refreshState();
       },
+      onUpdateEdgeWaypoints: async (edgeId, waypoints) => {
+        if (!activeDiagram) return;
+        await execCmd({
+          kind: 'update_diagram_edge',
+          diagram_id: activeDiagram.id,
+          edge_id: edgeId,
+          routing: null,
+          source_port: null,
+          target_port: null,
+          waypoints,
+          y_position: null,
+        });
+      },
       onDoubleClickNode: (nodeId, clientX, clientY) => {
         if (!activeDiagram || !snapshot) return;
         const node = activeDiagram.nodes.find((n) => n.id === nodeId);
@@ -1471,6 +1650,25 @@ export const App: React.FC = () => {
                     y_position: null,
                   }),
               },
+              ...(edge.waypoints.length > 0
+                ? [
+                    {
+                      id: 'edge:reset_route',
+                      label: tRef.current('app.ctx.resetRouting'),
+                      onClick: () =>
+                        void execCmd({
+                          kind: 'update_diagram_edge',
+                          diagram_id: activeDiagram.id,
+                          edge_id: edge.id,
+                          routing: null,
+                          source_port: null,
+                          target_port: null,
+                          waypoints: [],
+                          y_position: null,
+                        }),
+                    },
+                  ]
+                : []),
               {
                 id: 'edge:label',
                 label: tRef.current('inspector.label'),
@@ -1542,6 +1740,11 @@ export const App: React.FC = () => {
             );
           }
           items.push(
+            {
+              id: 'node:autosize',
+              label: tRef.current('app.ctx.autoSize'),
+              onClick: () => engineRef.current?.autoSizeNode(node.id),
+            },
             {
               id: 'node:connect',
               label: `${tRef.current('dock.links')}...`,
@@ -1729,15 +1932,30 @@ export const App: React.FC = () => {
 
   const handleSelectElement = useCallback(
     (elementId: string) => {
-      if (!activeDiagram) return;
-      const node = activeDiagram.nodes.find((n) => n.element_id === elementId);
-      if (node) {
-        setSelectedNodeIds([node.id]);
-        setSelectedEdgeId(null);
-        engineRef.current?.centerOnElement(elementId);
+      if (activeDiagram) {
+        const node = activeDiagram.nodes.find((n) => n.element_id === elementId);
+        if (node) {
+          setSelectedNodeIds([node.id]);
+          setSelectedEdgeId(null);
+          engineRef.current?.centerOnElement(elementId);
+          return;
+        }
+      }
+      if (snapshot) {
+        const foundDiag = Object.values(snapshot.project.diagrams).find((d) =>
+          d.nodes.some((n) => n.element_id === elementId),
+        );
+        if (foundDiag) {
+          const targetNode = foundDiag.nodes.find((n) => n.element_id === elementId);
+          setActiveDiagramId(foundDiag.id);
+          setViewMode('diagram');
+          setSelectedNodeIds(targetNode ? [targetNode.id] : []);
+          setSelectedEdgeId(null);
+          window.setTimeout(() => engineRef.current?.centerOnElement(elementId), 60);
+        }
       }
     },
-    [activeDiagram],
+    [activeDiagram, snapshot],
   );
 
   const handleRunScript = useCallback(
@@ -1768,6 +1986,15 @@ export const App: React.FC = () => {
 
   const runCopilotConversation = useCallback(
     async (conversation: CopilotMessage[]) => {
+      const startedAt = Date.now();
+      busyStartedAtRef.current = startedAt;
+      liveStepsRef.current = [];
+      liveTraceRef.current = [];
+      setBusyStartedAt(startedAt);
+      setLiveSteps([]);
+      setLiveTrace([]);
+      setStreamingDraft('');
+      setCopilotStatus({ phase: 'thinking', turn: 1, detail: '', tool_count: 0 });
       setCopilotBusy(true);
       const prevDiagramIds = new Set(Object.keys(snapshot?.project.diagrams ?? {}));
       const wireMsgs = buildCleanWireMessages(conversation);
@@ -1782,7 +2009,26 @@ export const App: React.FC = () => {
         if (resp.used_model && resp.used_model !== copilotConfigRef.current.model) {
           updateCopilotConfig({ ...copilotConfigRef.current, model: resp.used_model });
         }
-        setCopilotMessages((prev) => [...prev, { role: 'assistant', content: resp.reply || 'Done.' }]);
+        const elapsedMs = Math.max(1000, Date.now() - (busyStartedAtRef.current ?? startedAt));
+        const finalSteps =
+          liveStepsRef.current.length > 0
+            ? liveStepsRef.current.map((s) =>
+                s.status === 'in_progress' ? { ...s, status: 'done' as const } : s,
+              )
+            : undefined;
+        const finalTrace =
+          liveTraceRef.current.length > 0 ? [...liveTraceRef.current] : undefined;
+        setCopilotMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: resp.reply || 'Done.',
+            usage: resp.usage ?? null,
+            duration_ms: elapsedMs,
+            steps: finalSteps,
+            trace: finalTrace,
+          },
+        ]);
         const updatedSnap = await bridge.getAppState();
         setSnapshot(updatedSnap);
         recordRecentWorkspace(updatedSnap);
@@ -1805,6 +2051,14 @@ export const App: React.FC = () => {
         notify(msg, 'error');
       } finally {
         setCopilotBusy(false);
+        setCopilotStatus(null);
+        setLiveSteps([]);
+        setLiveTrace([]);
+        setStreamingDraft('');
+        setBusyStartedAt(null);
+        liveStepsRef.current = [];
+        liveTraceRef.current = [];
+        busyStartedAtRef.current = null;
       }
     },
     [activeDiagram, activeDiagramId, snapshot, recordRecentWorkspace, notify, updateCopilotConfig],
@@ -2126,7 +2380,7 @@ export const App: React.FC = () => {
       }
       if (mod && e.key.toLowerCase() === 'j') {
         e.preventDefault();
-        setCopilotOpen((o) => !o);
+        setRightPanel((p) => (p === 'ai' ? null : 'ai'));
         return;
       }
 
@@ -2311,7 +2565,7 @@ export const App: React.FC = () => {
         label: t('topbar.copilotTitle'),
         category: 'AI',
         shortcut: ['CMD', 'J'],
-        action: () => setCopilotOpen((o) => !o),
+        action: () => setRightPanel((p) => (p === 'ai' ? null : 'ai')),
       },
       {
         id: 'view:zen',
@@ -2452,12 +2706,8 @@ export const App: React.FC = () => {
   const hasDiagErrors = diagnostics.some((d) => d.severity === 'error');
   const modelActive = !explorerCollapsed && viewMode !== 'git_diff' && explorerTab === 'model';
   const filesActive = !explorerCollapsed && viewMode !== 'git_diff' && explorerTab === 'files';
-  const auditActive =
-    !copilotOpen && !inspectorCollapsed && viewMode !== 'git_diff' && inspectorTab === 'audit';
-  const inspectorActive =
-    !copilotOpen &&
-    !inspectorCollapsed &&
-    (viewMode === 'git_diff' || inspectorTab !== 'audit');
+  const auditActive = rightPanel === 'audit';
+  const inspectorActive = rightPanel === 'inspector';
   const formatCount = (n: number) => (n > 99 ? '99+' : String(n));
 
   return (
@@ -2486,7 +2736,6 @@ export const App: React.FC = () => {
               notify(err instanceof Error ? err.message : String(err), 'error');
             }
           }}
-          onResetShowcase={() => void handleResetShowcase()}
           onOpenNewDiagram={() => openWizardForKind('class')}
           onZoomFit={() => engineRef.current?.fitToView()}
           onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -2612,6 +2861,10 @@ export const App: React.FC = () => {
             activeTab={explorerTab}
             onChangeTab={setExplorerTab}
             hideCollapsedBar
+            dedicatedMode
+            width={panelWidths.left}
+            onResize={(d) => resizePanel('left', d)}
+            onResetWidth={() => resetPanelWidth('left')}
             project={snapshot.project}
             activeDiagram={activeDiagram}
             workspaceDir={snapshot.workspace_dir}
@@ -2666,6 +2919,9 @@ export const App: React.FC = () => {
               fontSize={settings.dslFontSize}
               wordWrap={settings.dslWordWrap}
               autoSync={settings.dslAutoSync}
+              width={panelWidths.dsl}
+              onResize={(d) => resizePanel('dsl', d)}
+              onResetWidth={() => resetPanelWidth('dsl')}
               onChangeDsl={handleChangeDsl}
               onApplyDsl={() => {
                 if (activeDiagram) void applyDslSource(activeDiagram.id, dslText);
@@ -2920,76 +3176,104 @@ export const App: React.FC = () => {
           </div>
         </main>
 
-        {!zenMode &&
-          (copilotOpen ? (
-            <AiCopilotDrawer
-              open={copilotOpen}
-              onClose={() => {
-                setCopilotOpen(false);
-                setInspectorCollapsed(true);
-              }}
-              config={copilotConfig}
-              authStatus={authStatus}
-              authBusy={authBusy}
-              liveModels={liveModels}
-              modelsLoading={modelsLoading}
-              onRefreshModels={(prov) => refreshLiveModels(authStatus, prov)}
-              onSelectModel={handleSelectModel}
-              onStartChatgptOauth={() => void handleStartChatgptOauth()}
-              onStartOpenrouterOauth={() => void handleStartOpenrouterOauth()}
-              messages={copilotMessages}
-              aiLog={snapshot.ai_log}
-              canUndoAi={snapshot.can_undo_ai}
-              lastAiLabel={snapshot.last_ai_label}
-              busy={copilotBusy}
-              demoScriptAvailable={demoScriptAvailable}
-              onSendPrompt={(p, atts) => void handleSendCopilot(p, atts)}
-              onClearChat={handleClearCopilotChat}
-              onRetryLast={() => void handleRetryLastCopilot()}
-              onUndoAi={() => void handleUndoAi()}
-              onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
-              onOpenFullSettings={() => openSettings('project_ai')}
-              onNotify={notify}
-            />
-          ) : (
-            <Inspector
-              collapsed={inspectorCollapsed}
-              onToggleCollapse={() => setInspectorCollapsed((c) => !c)}
-              activeTab={inspectorTab}
-              onChangeTab={setInspectorTab}
-              hideCollapsedBar
-              project={snapshot.project}
-              diagram={activeDiagram}
-              selectedNodeIds={selectedNodeIds}
-              selectedEdgeId={selectedEdgeId}
-              viewMode={viewMode}
-              xrayImpact={xrayImpact}
-              diagnostics={diagnostics}
-              gitDiff={gitDiff}
-              onExecuteCommand={(cmd) => {
-                if (cmd.kind === 'delete_element') {
-                  const eid = String(cmd.element_id ?? '');
-                  const elName = snapshot.project.elements[eid]?.name ?? eid;
-                  confirmOrRun(
-                    t('app.confirmDeleteTitle'),
-                    t('app.confirmDeleteElement', { name: elName }),
-                    () => void execCmd(cmd),
-                  );
-                } else if (cmd.kind === 'delete_relation') {
-                  confirmOrRun(
-                    t('app.confirmDeleteTitle'),
-                    t('app.confirmDeleteRelation'),
-                    () => void execCmd(cmd),
-                  );
-                } else {
-                  void execCmd(cmd);
-                }
-              }}
-              onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
-              onSelectElement={handleSelectElement}
-              onNewDiagram={() => openWizardForKind('class')}
-            />
-          ))}
+        {!zenMode && rightPanel === 'ai' && (
+          <AiCopilotDrawer
+            open
+            onClose={() => setRightPanel(null)}
+            config={copilotConfig}
+            authStatus={authStatus}
+            authBusy={authBusy}
+            liveModels={liveModels}
+            modelsLoading={modelsLoading}
+            onRefreshModels={(prov) => refreshLiveModels(authStatus, prov)}
+            onSelectModel={handleSelectModel}
+            onStartChatgptOauth={() => void handleStartChatgptOauth()}
+            onStartOpenrouterOauth={() => void handleStartOpenrouterOauth()}
+            messages={copilotMessages}
+            aiLog={snapshot.ai_log}
+            canUndoAi={snapshot.can_undo_ai}
+            lastAiLabel={snapshot.last_ai_label}
+            busy={copilotBusy}
+            statusEvent={copilotStatus}
+            liveSteps={liveSteps}
+            liveTrace={liveTrace}
+            streamingDraft={streamingDraft}
+            busyStartedAt={busyStartedAt}
+            width={panelWidths.ai}
+            onResize={(d) => resizePanel('ai', d)}
+            onResetWidth={() => resetPanelWidth('ai')}
+            demoScriptAvailable={demoScriptAvailable}
+            onSendPrompt={(p, atts) => void handleSendCopilot(p, atts)}
+            onClearChat={handleClearCopilotChat}
+            onRetryLast={() => void handleRetryLastCopilot()}
+            onUndoAi={() => void handleUndoAi()}
+            onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
+            onOpenFullSettings={() => openSettings('project_ai')}
+            onNotify={notify}
+          />
+        )}
+
+        {!zenMode && rightPanel === 'audit' && (
+          <AuditPanel
+            diagnostics={diagnostics}
+            project={snapshot.project}
+            width={panelWidths.audit}
+            onResize={(d) => resizePanel('audit', d)}
+            onResetWidth={() => resetPanelWidth('audit')}
+            onClose={() => setRightPanel(null)}
+            onRefresh={() => {
+              void bridge
+                .runLinter()
+                .then((list) => setDiagnostics(list))
+                .catch(() => {});
+            }}
+            onSelectElement={handleSelectElement}
+            onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
+          />
+        )}
+
+        {!zenMode && rightPanel === 'inspector' && (
+          <Inspector
+            collapsed={false}
+            onToggleCollapse={() => setRightPanel(null)}
+            hideCollapsedBar
+            hideAuditTab
+            width={panelWidths.inspector}
+            onResize={(d) => resizePanel('inspector', d)}
+            onResetWidth={() => resetPanelWidth('inspector')}
+            onAutoSizeNode={(nid) => engineRef.current?.autoSizeNode(nid)}
+            project={snapshot.project}
+            diagram={activeDiagram}
+            selectedNodeIds={selectedNodeIds}
+            selectedEdgeId={selectedEdgeId}
+            viewMode={viewMode}
+            xrayImpact={xrayImpact}
+            diagnostics={diagnostics}
+            gitDiff={gitDiff}
+            onExecuteCommand={(cmd) => {
+              if (cmd.kind === 'delete_element') {
+                const eid = String(cmd.element_id ?? '');
+                const elName = snapshot.project.elements[eid]?.name ?? eid;
+                confirmOrRun(
+                  t('app.confirmDeleteTitle'),
+                  t('app.confirmDeleteElement', { name: elName }),
+                  () => void execCmd(cmd),
+                );
+              } else if (cmd.kind === 'delete_relation') {
+                confirmOrRun(
+                  t('app.confirmDeleteTitle'),
+                  t('app.confirmDeleteRelation'),
+                  () => void execCmd(cmd),
+                );
+              } else {
+                void execCmd(cmd);
+              }
+            }}
+            onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
+            onSelectElement={handleSelectElement}
+            onNewDiagram={() => openWizardForKind('class')}
+          />
+        )}
 
         {!zenMode && (
           <ActivityRail
@@ -3001,32 +3285,19 @@ export const App: React.FC = () => {
                 icon: <SlidersHorizontal size={16} />,
                 label: t('rail.inspector'),
                 active: inspectorActive,
-                onClick: () => {
-                  if (inspectorActive) {
-                    setInspectorCollapsed(true);
-                  } else {
-                    setCopilotOpen(false);
-                    setInspectorCollapsed(false);
-                    if (inspectorTab === 'audit') setInspectorTab('element');
-                  }
-                },
+                onClick: () =>
+                  setRightPanel((p) => (p === 'inspector' ? null : 'inspector')),
               },
               {
                 id: 'ai',
                 icon: <Bot size={17} />,
                 label: t('topbar.copilotTitle'),
-                active: copilotOpen,
+                active: rightPanel === 'ai',
+                busy: copilotBusy,
                 accent: 'cyan',
                 dot: aiConnected ? 'emerald' : 'amber',
                 dividerBefore: true,
-                onClick: () => {
-                  if (copilotOpen) {
-                    setCopilotOpen(false);
-                    setInspectorCollapsed(true);
-                  } else {
-                    setCopilotOpen(true);
-                  }
-                },
+                onClick: () => setRightPanel((p) => (p === 'ai' ? null : 'ai')),
               },
               {
                 id: 'audit',
@@ -3037,16 +3308,7 @@ export const App: React.FC = () => {
                 badge: diagnostics.length > 0 ? formatCount(diagnostics.length) : undefined,
                 badgeTone: hasDiagErrors ? 'coral' : 'amber',
                 dividerBefore: true,
-                onClick: () => {
-                  if (auditActive) {
-                    setInspectorCollapsed(true);
-                  } else {
-                    if (viewMode === 'git_diff') setViewMode('diagram');
-                    setCopilotOpen(false);
-                    setInspectorCollapsed(false);
-                    setInspectorTab('audit');
-                  }
-                },
+                onClick: () => setRightPanel((p) => (p === 'audit' ? null : 'audit')),
               },
             ]}
             bottomItems={[

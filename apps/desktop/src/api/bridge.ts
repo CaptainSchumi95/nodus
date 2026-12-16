@@ -3,6 +3,7 @@ import type {
   AuthStatus,
   CommandOutcome,
   CopilotConfig,
+  CopilotStatusEvent,
   CopilotWireMessage,
   CopilotResponse,
   DiagramKind,
@@ -320,4 +321,19 @@ export async function subscribeEvents(
     }
   };
   return () => es.close();
+}
+
+export async function subscribeCopilotStatus(
+  onStatus: (ev: CopilotStatusEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  const { listen } = await import('@tauri-apps/api/event');
+  const unlisten = await listen<CopilotStatusEvent>('nodus://copilot-status', (ev) =>
+    onStatus(ev.payload),
+  );
+  return () => {
+    unlisten();
+  };
 }

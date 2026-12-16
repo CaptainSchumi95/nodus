@@ -360,11 +360,44 @@ export interface CopilotUiAttachment extends CopilotAttachmentPayload {
   is_diagram_page?: boolean;
 }
 
+export interface TokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+}
+
+export interface PlanStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'failed';
+}
+
+export interface CopilotTraceItem {
+  id: string;
+  kind: 'note' | 'tool' | 'status';
+  text: string;
+  turn: number;
+}
+
+export interface CopilotStatusEvent {
+  phase: 'thinking' | 'streaming' | 'text_delta' | 'progress' | 'note' | 'tool' | 'done';
+  turn: number;
+  detail: string;
+  tool_count: number;
+  focus?: string | null;
+  note?: string | null;
+  steps?: PlanStep[] | null;
+}
+
 export interface CopilotMessage {
   role: 'user' | 'assistant';
   content: string;
   attachments?: CopilotUiAttachment[];
   is_error?: boolean;
+  usage?: TokenUsage | null;
+  duration_ms?: number;
+  steps?: PlanStep[];
+  trace?: CopilotTraceItem[];
 }
 
 export interface CopilotWireMessage {
@@ -437,6 +470,7 @@ export interface CopilotResponse {
   reply: string;
   tool_calls: ExecutedToolLog[];
   used_model?: string | null;
+  usage?: TokenUsage | null;
 }
 
 export type ViewMode = 'diagram' | 'xray' | 'git_diff';

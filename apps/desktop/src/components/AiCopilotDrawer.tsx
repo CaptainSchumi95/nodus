@@ -4,9 +4,12 @@ import {
   ArrowUp,
   Bot,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Circle,
+  Copy,
   Eye,
   FileImage,
   FileText,
@@ -20,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Undo2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -29,8 +33,11 @@ import type {
   CopilotConfig,
   CopilotMessage,
   CopilotProvider,
+  CopilotStatusEvent,
+  CopilotTraceItem,
   CopilotUiAttachment,
   ModelOption,
+  PlanStep,
 } from '../types/nodus';
 import { processFilesToAttachments } from '../utils/attachments';
 import {
@@ -40,6 +47,24 @@ import {
   formatModelDisplayName,
   isProviderConnected,
 } from '../utils/models';
+import { MarkdownView } from './MarkdownView';
+import { ResizeHandle } from './ResizeHandle';
+
+const STARBURST_FRAMES = ['·', '✢', '✳', '✶', '✻', '✽', '✶', '✳'];
+
+function formatElapsed(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}m ${rem}s`;
+}
+
+function formatTok(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
 
 interface AiCopilotDrawerProps {
   open: boolean;
@@ -58,6 +83,14 @@ interface AiCopilotDrawerProps {
   canUndoAi: boolean;
   lastAiLabel: string | null;
   busy: boolean;
+  statusEvent?: CopilotStatusEvent | null;
+  liveSteps?: PlanStep[];
+  liveTrace?: CopilotTraceItem[];
+  streamingDraft?: string;
+  busyStartedAt?: number | null;
+  width?: number;
+  onResize?: (delta: number) => void;
+  onResetWidth?: () => void;
   demoScriptAvailable: boolean;
   onSendPrompt: (prompt: string, attachments: CopilotUiAttachment[]) => void;
   onClearChat: () => void;
@@ -85,6 +118,14 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
   canUndoAi,
   lastAiLabel,
   busy,
+  statusEvent,
+  liveSteps = [],
+  liveTrace = [],
+  streamingDraft = '',
+  busyStartedAt = null,
+  width,
+  onResize,
+  onResetWidth,
   demoScriptAvailable,
   onSendPrompt,
   onClearChat,
@@ -105,11 +146,18 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
   const [processingLabel, setProcessingLabel] = useState<string | null>(null);
   const [expandedPdfGroups, setExpandedPdfGroups] = useState<Set<string>>(() => new Set());
   const [dragOver, setDragOver] = useState(false);
+  const [glyphIdx, setGlyphIdx] = useState(0);
+  const [verbIdx, setVerbIdx] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [expandedWorkedMsgs, setExpandedWorkedMsgs] = useState<Set<number>>(() => new Set());
+  const [liveTraceOpen, setLiveTraceOpen] = useState(false);
+  const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const pickerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const scrollBoxRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -138,8 +186,41 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [open, messages.length, busy]);
+    const box = scrollBoxRef.current;
+    const nearBottom =
+      !box || box.scrollHeight - box.scrollTop - box.clientHeight < 150;
+    if (nearBottom) {
+      scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [open, messages.length, busy, liveSteps.length, liveTrace.length, streamingDraft.length]);
+
+  useEffect(() => {
+    if (!busy) {
+      setGlyphIdx(0);
+      setVerbIdx(0);
+      setLiveTraceOpen(false);
+      return;
+    }
+    const reduced =
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+      document.documentElement.dataset.reducedMotion === 'true';
+    setNowMs(Date.now());
+    const tClock = window.setInterval(() => setNowMs(Date.now()), 1000);
+    if (reduced) {
+      setGlyphIdx(2);
+      return () => window.clearInterval(tClock);
+    }
+    const tGlyph = window.setInterval(
+      () => setGlyphIdx((i) => (i + 1) % STARBURST_FRAMES.length),
+      135,
+    );
+    const tVerb = window.setInterval(() => setVerbIdx((v) => (v + 1) % 5), 2800);
+    return () => {
+      window.clearInterval(tClock);
+      window.clearInterval(tGlyph);
+      window.clearInterval(tVerb);
+    };
+  }, [busy]);
 
   const anyRemoteConnected = useMemo(() => {
     return (['chatgpt', 'openrouter', 'gemini', 'claude', 'openai'] as CopilotProvider[]).some(
@@ -385,10 +466,14 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
     }
   }
 
+  const widthStyle = width
+    ? { width, minWidth: width, maxWidth: width, position: 'relative' as const }
+    : { position: 'relative' as const };
+
   return (
     <aside
       className="side-panel right copilot-panel"
-      style={{ position: 'relative' }}
+      style={widthStyle}
       onDragEnter={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
@@ -416,6 +501,14 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
         }
       }}
     >
+      {onResize && onResetWidth && (
+        <ResizeHandle
+          side="left"
+          onResize={(d) => onResize(-d)}
+          onReset={onResetWidth}
+          ariaLabel={t('panel.resizeHint')}
+        />
+      )}
       {dragOver && (
         <div className="copilot-drop-overlay">
           <FileImage size={28} color="#4F8CFF" />
@@ -426,7 +519,21 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
       {/* Minimal Antigravity-style Header */}
       <div className="panel-header" style={{ height: 38 }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-          <Bot size={14} color="#38BDF8" />
+          <span
+            style={{
+              width: 20,
+              height: 20,
+              borderRadius: 6,
+              background: 'rgba(56, 189, 248, 0.14)',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <Bot size={13} color="#38BDF8" />
+          </span>
           <span>{t('copilot.title')}</span>
           <span
             className={`status-dot ${activeConnected ? 'ok' : 'warn'}`}
@@ -460,7 +567,7 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
       </div>
 
       {/* Chat & Activity Stream */}
-      <div className="panel-scroll">
+      <div ref={scrollBoxRef} className="panel-scroll">
         {messages.length === 0 && !anyRemoteConnected && config.provider !== 'ollama' && (
           <div
             style={{
@@ -553,21 +660,22 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
         )}
 
         {messages.map((m, idx) => {
-          const bubbleClass =
-            m.role === 'user'
-              ? 'chat-bubble user'
-              : m.is_error
-                ? 'chat-bubble error'
-                : 'chat-bubble assistant';
-          return (
-            <div key={idx} className={bubbleClass}>
-              {m.attachments && m.attachments.length > 0 && (
-                <div style={{ marginBottom: 6 }}>
-                  {renderAttachmentGroups(m.attachments, false, `msg_${idx}`)}
-                </div>
-              )}
+          if (m.role === 'user') {
+            return (
+              <div key={idx} className="chat-bubble user">
+                {m.attachments && m.attachments.length > 0 && (
+                  <div style={{ marginBottom: 6 }}>
+                    {renderAttachmentGroups(m.attachments, false, `msg_${idx}`)}
+                  </div>
+                )}
+                {m.content}
+              </div>
+            );
+          }
 
-              {m.is_error ? (
+          if (m.is_error) {
+            return (
+              <div key={idx} className="chat-bubble error">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
                     <AlertCircle size={14} color="#FB7185" style={{ flexShrink: 0, marginTop: 2 }} />
@@ -597,18 +705,220 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
                     </div>
                   )}
                 </div>
-              ) : (
-                m.content
+              </div>
+            );
+          }
+
+          const hasMeta =
+            m.duration_ms !== undefined ||
+            (m.steps && m.steps.length > 0) ||
+            (m.trace && m.trace.length > 0);
+          const metaExpanded = expandedWorkedMsgs.has(idx);
+          const workedSec = Math.max(1, Math.round((m.duration_ms ?? 1000) / 1000));
+
+          return (
+            <div key={idx} className="nb-msg-wrap">
+              {hasMeta && (
+                <button
+                  type="button"
+                  className="nb-worked-toggle"
+                  onClick={() =>
+                    setExpandedWorkedMsgs((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(idx)) next.delete(idx);
+                      else next.add(idx);
+                      return next;
+                    })
+                  }
+                >
+                  <span>
+                    {t('copilot.workedFor', { duration: formatElapsed(workedSec) })}
+                  </span>
+                  {metaExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                </button>
               )}
+
+              {metaExpanded && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 4 }}>
+                  {m.steps && m.steps.length > 0 && (
+                    <div className="nb-plan-card">
+                      {m.steps.map((st, sIdx) => (
+                        <div key={sIdx} className={`nb-plan-row is-${st.status}`}>
+                          {st.status === 'done' ? (
+                            <CheckCircle2 size={13} color="#64748B" style={{ flexShrink: 0 }} />
+                          ) : st.status === 'failed' ? (
+                            <AlertCircle size={13} color="#F87171" style={{ flexShrink: 0 }} />
+                          ) : (
+                            <Circle size={13} color="#64748B" style={{ flexShrink: 0 }} />
+                          )}
+                          <span>{st.title}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {m.trace && m.trace.length > 0 && (
+                    <div className="nb-trace-list">
+                      {m.trace.map((tr) => (
+                        <div key={tr.id} className="nb-trace-item">
+                          {tr.kind === 'tool' ? (
+                            <Wrench size={11} color="#38BDF8" style={{ flexShrink: 0, marginTop: 2 }} />
+                          ) : (
+                            <Sparkles size={11} color="#94A3B8" style={{ flexShrink: 0, marginTop: 2 }} />
+                          )}
+                          <span>{tr.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="chat-bubble assistant is-md">
+                <MarkdownView content={m.content} />
+                <div className="nb-msg-footer">
+                  <span className="nb-usage-meta mono">
+                    {m.usage && m.usage.total_tokens > 0
+                      ? `${formatTok(m.usage.total_tokens)} tok${
+                          m.usage.cached_tokens > 0
+                            ? ` · ${formatTok(m.usage.cached_tokens)} cached`
+                            : ''
+                        }`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    style={{ width: 20, height: 20 }}
+                    title={t('copilot.copyReply')}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(m.content);
+                        setCopiedMsgIdx(idx);
+                        window.setTimeout(() => setCopiedMsgIdx(null), 1400);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    {copiedMsgIdx === idx ? (
+                      <Check size={11} color="#34D399" />
+                    ) : (
+                      <Copy size={11} />
+                    )}
+                  </button>
+                </div>
+              </div>
             </div>
           );
         })}
 
-        {busy && (
-          <div className="chat-bubble assistant" style={{ color: '#94A3B8', fontStyle: 'italic' }}>
-            {t('copilot.thinking')}
-          </div>
-        )}
+        {busy && (() => {
+          const verbs = [
+            t('copilot.verb.0'),
+            t('copilot.verb.1'),
+            t('copilot.verb.2'),
+            t('copilot.verb.3'),
+            t('copilot.verb.4'),
+          ];
+          const livePhrase = statusEvent?.focus?.trim()
+            ? statusEvent.focus.trim()
+            : statusEvent?.phase === 'tool' && statusEvent.detail
+              ? t('copilot.phaseTool', { detail: statusEvent.detail })
+              : (statusEvent?.phase === 'streaming' || statusEvent?.phase === 'text_delta') &&
+                  (statusEvent.detail === 'reply' || statusEvent.phase === 'text_delta')
+                ? t('copilot.phaseReply')
+                : statusEvent?.phase === 'streaming' && statusEvent.detail
+                  ? t('copilot.phaseStreaming', { tool: statusEvent.detail })
+                  : verbs[verbIdx]!;
+          const elapsedSec = busyStartedAt
+            ? Math.max(0, Math.floor((nowMs - busyStartedAt) / 1000))
+            : 0;
+          const liveNotes = liveTrace.filter((tr) => tr.kind === 'note');
+
+          return (
+            <div className="nb-live-block">
+              {liveNotes.length > 0 && (
+                <div className="nb-live-notes">
+                  {liveNotes.slice(-2).map((n) => (
+                    <div key={n.id} className="nb-live-note">
+                      <MarkdownView content={n.text} />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {liveSteps.length > 0 && (
+                <div className="nb-plan-card">
+                  {liveSteps.map((st, sIdx) => (
+                    <div
+                      key={sIdx}
+                      className={`nb-plan-row is-${st.status === 'in_progress' ? 'active' : st.status}`}
+                    >
+                      {st.status === 'done' ? (
+                        <CheckCircle2 size={14} color="#64748B" style={{ flexShrink: 0 }} />
+                      ) : st.status === 'in_progress' ? (
+                        <span className="nb-dots-grid" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                          <span />
+                        </span>
+                      ) : st.status === 'failed' ? (
+                        <AlertCircle size={14} color="#F87171" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <Circle size={14} color="#64748B" style={{ flexShrink: 0 }} />
+                      )}
+                      <span>{st.title}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {streamingDraft.trim().length > 0 && (
+                <div className="chat-bubble assistant is-md is-streaming">
+                  <MarkdownView content={streamingDraft} />
+                </div>
+              )}
+
+              <div className="nodusbot-thinking">
+                <button
+                  type="button"
+                  className="nb-status-row"
+                  onClick={() => setLiveTraceOpen((o) => !o)}
+                >
+                  <span className="nb-starburst" aria-hidden="true">
+                    {STARBURST_FRAMES[glyphIdx]}
+                  </span>
+                  <span className="nb-shimmer-text">{livePhrase}</span>
+                  <span className="nb-status-meta mono">
+                    {statusEvent && statusEvent.turn > 1
+                      ? `${t('copilot.turnLabel', { turn: statusEvent.turn })} · `
+                      : ''}
+                    {formatElapsed(elapsedSec)}
+                  </span>
+                  {liveTraceOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                </button>
+                <div className="nb-progress-track">
+                  <div className="nb-progress-bar" />
+                </div>
+                {liveTraceOpen && liveTrace.length > 0 && (
+                  <div className="nb-trace-list" style={{ marginTop: 6 }}>
+                    {liveTrace.slice(-10).map((tr) => (
+                      <div key={tr.id} className="nb-trace-item">
+                        {tr.kind === 'tool' ? (
+                          <Wrench size={11} color="#38BDF8" style={{ flexShrink: 0, marginTop: 2 }} />
+                        ) : (
+                          <Sparkles size={11} color="#94A3B8" style={{ flexShrink: 0, marginTop: 2 }} />
+                        )}
+                        <span>{tr.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {aiLog.length > 0 && (
           <div

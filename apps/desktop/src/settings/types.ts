@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 export const APP_STAGE = 'BETA';
 export const SETTINGS_STORAGE_KEY = 'nodus.app.settings.v1';
 const EMPTY_STARTUP_MIGRATION_KEY = 'nodus.migrated.emptyStartup.v1';

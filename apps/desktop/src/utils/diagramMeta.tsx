@@ -1,0 +1,34 @@
+import React from 'react';
+import { ArrowLeftRight, Compass, Table2, Users, Workflow } from 'lucide-react';
+import type { DiagramKind } from '../types/nodus';
+
+export function diagramKindColor(kind: DiagramKind): string {
+  switch (kind) {
+    case 'class':
+      return '#4F8CFF';
+    case 'use_case':
+      return '#A78BFA';
+    case 'sequence':
+      return '#38BDF8';
+    case 'bpmn':
+      return '#34D399';
+    case 'eriksson_penker':
+      return '#F59E0B';
+  }
+}
+
+export function renderDiagramIcon(kind: DiagramKind, size = 13): React.ReactNode {
+  const color = diagramKindColor(kind);
+  switch (kind) {
+    case 'class':
+      return <Table2 size={size} color={color} style={{ flexShrink: 0 }} />;
+    case 'use_case':
+      return <Users size={size} color={color} style={{ flexShrink: 0 }} />;
+    case 'sequence':
+      return <ArrowLeftRight size={size} color={color} style={{ flexShrink: 0 }} />;
+    case 'bpmn':
+      return <Workflow size={size} color={color} style={{ flexShrink: 0 }} />;
+    case 'eriksson_penker':
+      return <Compass size={size} color={color} style={{ flexShrink: 0 }} />;
+  }
+}

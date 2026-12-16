@@ -41,8 +41,32 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Returns full details (nodes, edges, elements, relations) for a diagram by name, slug, or UUID.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "diagram": { "type": "string" } },
+                "properties": {
+                    "diagram": { "type": "string" },
+                    "compact": { "type": "boolean", "description": "When true, returns lightweight node/edge/element summaries to save tokens." }
+                },
                 "required": ["diagram"]
+            }
+        }),
+        json!({
+            "name": "batch_tools",
+            "description": "Executes up to 200 tool calls atomically in order within a single turn. Prefer this when creating or connecting multiple nodes to reduce round-trips and tokens.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "calls": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "arguments": { "type": "object" }
+                            },
+                            "required": ["name", "arguments"]
+                        }
+                    }
+                },
+                "required": ["calls"]
             }
         }),
         json!({
@@ -396,15 +420,23 @@ pub async fn execute_tool_call(
         return run_readonly_tool(st.bus.project(), name, args);
     }
 
-    // Mutating tool: run against cloned Project and commit through CommandBus for full atomicity + Undo AI
+    // Mutating tool or batch_tools: run against cloned Project and commit through CommandBus for full atomicity + Undo AI
     let mut st = engine.write().await;
     let mut working = st.bus.project().clone();
-    let (res, summary) = apply_mutating_tool_on_project(&mut working, name, args, actor)?;
-    let out = st.execute(
+    let mut summaries = Vec::new();
+    let res = run_tool_on_working_project(&mut working, name, args, actor, 0, &mut summaries)?;
+    let out = st.execute_batch(
         actor,
-        Command::ReplaceProject { project: working },
+        name,
+        vec![Command::ReplaceProject { project: working }],
     )?;
-    st.record_ai_activity(out.batch_id, actor, name, "ok", &summary);
+    if summaries.is_empty() {
+        st.record_ai_activity(out.batch_id, actor, name, "ok", "ok");
+    } else {
+        for (tname, summary) in summaries {
+            st.record_ai_activity(out.batch_id, actor, &tname, "ok", &summary);
+        }
+    }
     Ok(res)
 }
 
@@ -420,19 +452,17 @@ pub async fn execute_batch_calls(
     let mut results = Vec::new();
     let mut summaries = Vec::new();
 
-    for call in calls {
-        let name = canonical_tool_name(&call.name);
-        if matches!(
-            name,
-            "get_workspace" | "list_diagrams" | "get_diagram" | "run_linter" | "export_svg"
-        ) {
-            results.push(run_readonly_tool(&working, name, &call.arguments)?);
-        } else {
-            let (val, summary) =
-                apply_mutating_tool_on_project(&mut working, name, &call.arguments, actor)?;
-            results.push(val);
-            summaries.push((name.to_string(), summary));
-        }
+    for (idx, call) in calls.iter().enumerate() {
+        let val = run_tool_on_working_project(
+            &mut working,
+            &call.name,
+            &call.arguments,
+            actor,
+            0,
+            &mut summaries,
+        )
+        .map_err(|err| NodusError::Validation(format!("call #{idx} ({}) failed: {err}", call.name)))?;
+        results.push(val);
     }
 
     let out = st.execute_batch(
@@ -449,6 +479,76 @@ pub async fn execute_batch_calls(
         "count": results.len(),
         "results": results
     }))
+}
+
+fn run_tool_on_working_project(
+    working: &mut Project,
+    raw_name: &str,
+    args: &Value,
+    actor: ActorTag,
+    depth: usize,
+    summaries: &mut Vec<(String, String)>,
+) -> Result<Value> {
+    let name = canonical_tool_name(raw_name);
+
+    if name == "undo_last_ai_batch" {
+        return Err(NodusError::Validation(
+            "undo_last_ai_batch cannot be called inside a batch".into(),
+        ));
+    }
+
+    if name == "batch_tools" {
+        if depth > 0 {
+            return Err(NodusError::Validation(
+                "nested batch_tools calls are not supported".into(),
+            ));
+        }
+        let calls: Vec<ToolCallItem> = args
+            .get("calls")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .ok_or_else(|| NodusError::Validation("missing array field 'calls'".into()))?;
+        if calls.len() > 200 {
+            return Err(NodusError::Validation(format!(
+                "batch_tools supports at most 200 calls (got {})",
+                calls.len()
+            )));
+        }
+        let mut sub_results = Vec::with_capacity(calls.len());
+        for (idx, sub) in calls.iter().enumerate() {
+            let val = run_tool_on_working_project(
+                working,
+                &sub.name,
+                &sub.arguments,
+                actor,
+                depth + 1,
+                summaries,
+            )
+            .map_err(|err| {
+                NodusError::Validation(format!(
+                    "batch_tools call #{idx} ({}) failed: {err}",
+                    sub.name
+                ))
+            })?;
+            sub_results.push(val);
+        }
+        return Ok(json!({
+            "ok": true,
+            "count": sub_results.len(),
+            "results": sub_results
+        }));
+    }
+
+    if matches!(
+        name,
+        "get_workspace" | "list_diagrams" | "get_diagram" | "run_linter" | "export_svg"
+    ) {
+        return run_readonly_tool(working, name, args);
+    }
+
+    let (val, summary) = apply_mutating_tool_on_project(working, name, args, actor)?;
+    summaries.push((name.to_string(), summary));
+    Ok(val)
 }
 
 fn canonical_tool_name(name: &str) -> &str {
@@ -494,12 +594,63 @@ fn run_readonly_tool(project: &Project, name: &str, args: &Value) -> Result<Valu
         })),
         "get_diagram" => {
             let query = req_str(args, "diagram")?;
+            let compact = args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
             let diag = resolve_diagram(project, query)?;
-            Ok(json!({
-                "diagram": diag,
-                "elements": diag.nodes.iter().filter_map(|n| project.elements.get(&n.element_id)).collect::<Vec<_>>(),
-                "relations": diag.edges.iter().filter_map(|e| project.relations.get(&e.relation_id)).collect::<Vec<_>>(),
-            }))
+            if compact {
+                Ok(json!({
+                    "diagram": {
+                        "id": diag.id,
+                        "name": diag.name,
+                        "kind": diag.kind,
+                        "nodes": diag.nodes.iter().map(|n| json!({
+                            "id": n.id,
+                            "element_id": n.element_id,
+                            "x": n.x,
+                            "y": n.y,
+                            "width": n.width,
+                            "height": n.height,
+                            "parent_node_id": n.parent_node_id
+                        })).collect::<Vec<_>>(),
+                        "edges": diag.edges.iter().map(|e| json!({
+                            "id": e.id,
+                            "relation_id": e.relation_id,
+                            "routing": e.routing,
+                            "waypoints_count": e.waypoints.len()
+                        })).collect::<Vec<_>>()
+                    },
+                    "elements": diag.nodes.iter().filter_map(|n| project.elements.get(&n.element_id)).map(|e| {
+                        let mut obj = json!({
+                            "id": e.id,
+                            "name": e.name,
+                            "kind": e.kind.label()
+                        });
+                        if let Some(st) = &e.stereotype {
+                            obj["stereotype"] = json!(st);
+                        }
+                        if !e.documentation.trim().is_empty() {
+                            obj["documentation"] = json!(e.documentation);
+                        }
+                        obj
+                    }).collect::<Vec<_>>(),
+                    "relations": diag.edges.iter().filter_map(|e| project.relations.get(&e.relation_id)).map(|r| {
+                        let mut obj = json!({
+                            "id": r.id,
+                            "kind": r.kind,
+                            "source_id": r.source_id,
+                            "target_id": r.target_id
+                        });
+                        if let Some(l) = &r.label { obj["label"] = json!(l); }
+                        if let Some(g) = &r.guard { obj["guard"] = json!(g); }
+                        obj
+                    }).collect::<Vec<_>>()
+                }))
+            } else {
+                Ok(json!({
+                    "diagram": diag,
+                    "elements": diag.nodes.iter().filter_map(|n| project.elements.get(&n.element_id)).collect::<Vec<_>>(),
+                    "relations": diag.edges.iter().filter_map(|e| project.relations.get(&e.relation_id)).collect::<Vec<_>>(),
+                }))
+            }
         }
         "run_linter" => {
             let diags = run_linter(project);

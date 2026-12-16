@@ -187,28 +187,24 @@ export function formatModelDisplayName(
 }
 
 /**
- * Strips UI error bubbles, retains image binaries on the latest attachment turn
- * (and prior turns while total image count <= 30), and merges consecutive user
- * messages so strict APIs (Claude/Gemini) always see clean alternating roles.
+ * Strips UI error bubbles, retains image binaries only on the most recent user
+ * attachment turn (within the last 4 turns), compacts older turns, trims history
+ * to 14 messages, and merges consecutive user messages cleanly.
  */
 export function buildCleanWireMessages(messages: CopilotMessage[]): CopilotWireMessage[] {
   const clean = messages.filter((m) => !m.is_error);
 
-  const attIndices = clean
-    .map((m, idx) => (m.role === 'user' && m.attachments && m.attachments.length > 0 ? idx : -1))
-    .filter((idx) => idx >= 0);
-
-  const keepFullSet = new Set<number>();
-  let cumulativeImages = 0;
-  for (let i = attIndices.length - 1; i >= 0; i--) {
-    const turnIdx = attIndices[i]!;
-    const turnImgCount =
-      clean[turnIdx]?.attachments?.filter((a) => Boolean(a.data_base64.trim())).length ?? 0;
-    if (cumulativeImages === 0 || cumulativeImages + turnImgCount <= 30) {
-      keepFullSet.add(turnIdx);
-      cumulativeImages += turnImgCount;
+  let lastAttIdx = -1;
+  for (let i = clean.length - 1; i >= 0; i--) {
+    const m = clean[i]!;
+    if (m.role === 'user' && m.attachments && m.attachments.length > 0) {
+      lastAttIdx = i;
+      break;
     }
   }
+  const keepImagesForLastAtt =
+    lastAttIdx >= 0 && clean.length - 1 - lastAttIdx <= 3;
+  const isVeryLastMessage = lastAttIdx === clean.length - 1;
 
   const wire: CopilotWireMessage[] = [];
 
@@ -218,24 +214,35 @@ export function buildCleanWireMessages(messages: CopilotMessage[]): CopilotWireM
     let attachments: CopilotAttachmentPayload[] | undefined;
 
     if (m.attachments && m.attachments.length > 0) {
-      if (keepFullSet.has(i)) {
-        attachments = m.attachments.map((att) => ({
-          name: att.name,
-          mime_type: att.mime_type,
-          data_base64: att.data_base64,
-          extracted_text: att.extracted_text,
-          image_detail: att.image_detail,
-        }));
+      if (i === lastAttIdx && keepImagesForLastAtt) {
+        let keptDiagrams = 0;
+        attachments = m.attachments.map((att) => {
+          let base64 = att.data_base64;
+          if (base64.trim() && !isVeryLastMessage) {
+            if (att.is_diagram_page === false || keptDiagrams >= 12) {
+              base64 = '';
+            } else {
+              keptDiagrams += 1;
+            }
+          }
+          return {
+            name: att.name,
+            mime_type: base64 ? att.mime_type : 'text/plain',
+            data_base64: base64,
+            extracted_text: att.extracted_text,
+            image_detail: base64 ? att.image_detail : undefined,
+          };
+        });
       } else {
         const groupedNames = Array.from(
           new Set(m.attachments.map((a) => a.source_name || a.name)),
         );
-        const extractedParts = m.attachments
-          .map((a) => a.extracted_text?.trim())
-          .filter((s): s is string => Boolean(s))
-          .slice(0, 6);
-        const summaryHeader = `[Previously attached: ${groupedNames.join(', ')} (${m.attachments.length} item(s))]`;
-        content = [content, summaryHeader, ...extractedParts].filter(Boolean).join('\n\n');
+        content = [
+          content,
+          `[Previously attached: ${groupedNames.join(', ')} (${m.attachments.length} pages) — already analyzed above]`,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
       }
     }
 
@@ -254,5 +261,5 @@ export function buildCleanWireMessages(messages: CopilotMessage[]): CopilotWireM
     }
   }
 
-  return wire;
+  return wire.length > 14 ? wire.slice(-14) : wire;
 }
