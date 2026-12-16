@@ -1059,6 +1059,16 @@ pub async fn run_copilot_chat(
             els.join(", ")
         );
 
+        if p.mode == nodus_core::archimate::ProjectMode::ArchiMate {
+            prompt.push_str(
+                "\n\nARCHIMATE 3.2 STUDIO MODE:\
+                 Use `create_diagram` (`kind: 'archimate_view'` or `'archimate_sketch'`, optional `viewpoint`), \
+                 `create_archimate_element` (any of the 62 snake_case ArchiMate concepts, optional `parent` container node for nesting, `tags`), \
+                 `connect_archimate` (validates against the ArchiMate 3.2 matrix — call `get_valid_archimate_relations` if unsure), \
+                 and `set_diagram_viewpoint`. Organize top-to-bottom: Motivation/Strategy -> Business -> Application -> Technology/Physical."
+            );
+        }
+
         if has_attachments {
             prompt.push_str(
                 "\n\nMODELIO / PDF / IMAGE RULES:\

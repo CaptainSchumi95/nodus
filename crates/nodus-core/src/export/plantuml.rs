@@ -144,7 +144,10 @@ pub fn export_plantuml(project: &Project, diagram_id: Uuid) -> Result<String> {
                 }
             }
         }
-        DiagramKind::Bpmn | DiagramKind::ErikssonPenker => {
+        DiagramKind::Bpmn
+        | DiagramKind::ErikssonPenker
+        | DiagramKind::ArchiMateView
+        | DiagramKind::ArchiMateSketch => {
             for node in &diag.nodes {
                 if let Some(el) = project.elements.get(&node.element_id) {
                     if !matches!(el.kind, ElementKind::Pool | ElementKind::Swimlane) {

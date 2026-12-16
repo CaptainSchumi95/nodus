@@ -4,6 +4,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::archimate::{matrix as archi_matrix, ArchiRelationKind, ProjectMode};
 use crate::command::ActorTag;
 use crate::diagram::{estimate_node_size, layout, DiagramEdge, DiagramKind, DiagramNode};
 use crate::model::{
@@ -66,7 +67,7 @@ pub struct Diagnostic {
     pub quick_fix: Option<QuickFix>,
 }
 
-/// Runs all architectural, BPMN, and Eriksson-Penker checks across the project.
+/// Runs all architectural, BPMN, Eriksson-Penker, and ArchiMate checks across the project.
 pub fn run_linter(project: &Project) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     check_inheritance_cycles(project, &mut diags);
@@ -74,6 +75,7 @@ pub fn run_linter(project: &Project) -> Vec<Diagnostic> {
     check_god_classes(project, &mut diags);
     check_bpmn_diagrams(project, &mut diags);
     check_ep_diagrams(project, &mut diags);
+    check_archimate_project(project, &mut diags);
     diags
 }
 
@@ -492,6 +494,164 @@ fn check_ep_diagrams(project: &Project, out: &mut Vec<Diagnostic>) {
                     }),
                 });
             }
+        }
+    }
+}
+
+fn check_archimate_project(project: &Project, out: &mut Vec<Diagnostic>) {
+    // 1. ARCHI001: Relationship legality against ArchiMate 3.2 matrix
+    for rel in project.relations.values() {
+        let Some(archi_rel) = ArchiRelationKind::from_relation_kind(rel.kind) else {
+            continue;
+        };
+        let (Some(src), Some(dst)) = (
+            project.elements.get(&rel.source_id),
+            project.elements.get(&rel.target_id),
+        ) else {
+            continue;
+        };
+        if let (
+            ElementKind::ArchiMate { concept: sc },
+            ElementKind::ArchiMate { concept: tc },
+        ) = (&src.kind, &dst.kind)
+        {
+            if !archi_matrix::is_valid_relation(*sc, *tc, archi_rel) {
+                let diag_id = project
+                    .diagrams
+                    .values()
+                    .find(|d| d.edges.iter().any(|e| e.relation_id == rel.id))
+                    .map(|d| d.id);
+                out.push(Diagnostic {
+                    id: format!("ARCHI001:{}", rel.id),
+                    code: "ARCHI001".to_string(),
+                    severity: Severity::Error,
+                    message: format!(
+                        "Invalid ArchiMate relation '{}' from {} ({}) to {} ({})",
+                        archi_rel.label(),
+                        src.name,
+                        sc.label(),
+                        dst.name,
+                        tc.label()
+                    ),
+                    diagram_id: diag_id,
+                    element_ids: vec![src.id, dst.id],
+                    relation_ids: vec![rel.id],
+                    quick_fix: Some(QuickFix {
+                        id: format!("fix:archi:rel:{}", rel.id),
+                        label: "Remove invalid ArchiMate relation".to_string(),
+                        kind: QuickFixKind::RemoveRelation {
+                            relation_id: rel.id,
+                        },
+                    }),
+                });
+            }
+        }
+    }
+
+    // 2. ARCHI002: Viewpoint concept conformance
+    for diag in project.diagrams.values() {
+        if diag.kind != DiagramKind::ArchiMateView {
+            continue;
+        }
+        let Some(vp) = diag.viewpoint else {
+            continue;
+        };
+        for node in &diag.nodes {
+            let Some(el) = project.elements.get(&node.element_id) else {
+                continue;
+            };
+            if let ElementKind::ArchiMate { concept } = &el.kind {
+                if !vp.allows_concept(*concept) {
+                    out.push(Diagnostic {
+                        id: format!("ARCHI002:{}:{}", diag.id, el.id),
+                        code: "ARCHI002".to_string(),
+                        severity: Severity::Warning,
+                        message: format!(
+                            "Element '{}' ({}) is outside the '{}' viewpoint",
+                            el.name,
+                            concept.label(),
+                            vp.label()
+                        ),
+                        diagram_id: Some(diag.id),
+                        element_ids: vec![el.id],
+                        relation_ids: Vec::new(),
+                        quick_fix: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. ARCHI003: Unused ArchiMate elements (when project is in ArchiMate mode)
+    if project.mode == ProjectMode::ArchiMate {
+        let mut used: BTreeSet<Uuid> = BTreeSet::new();
+        for diag in project.diagrams.values() {
+            for node in &diag.nodes {
+                used.insert(node.element_id);
+            }
+        }
+        for el in project.elements.values() {
+            if matches!(el.kind, ElementKind::ArchiMate { .. }) && !used.contains(&el.id) {
+                out.push(Diagnostic {
+                    id: format!("ARCHI003:{}", el.id),
+                    code: "ARCHI003".to_string(),
+                    severity: Severity::Info,
+                    message: format!(
+                        "ArchiMate element '{}' is not placed on any view",
+                        el.name
+                    ),
+                    diagram_id: None,
+                    element_ids: vec![el.id],
+                    relation_ids: Vec::new(),
+                    quick_fix: Some(QuickFix {
+                        id: format!("fix:archi:unused:{}", el.id),
+                        label: format!("Remove unused element '{}'", el.name),
+                        kind: QuickFixKind::RemoveElement { element_id: el.id },
+                    }),
+                });
+            }
+        }
+    }
+
+    // 4. ARCHI004: Composition / Aggregation / Specialization cycles
+    let mut adj: BTreeMap<Uuid, Vec<(Uuid, Uuid)>> = BTreeMap::new();
+    for rel in project.relations.values() {
+        if matches!(
+            rel.kind,
+            RelationKind::ArchiComposition
+                | RelationKind::ArchiAggregation
+                | RelationKind::ArchiSpecialization
+        ) {
+            adj.entry(rel.source_id)
+                .or_default()
+                .push((rel.target_id, rel.id));
+        }
+    }
+    if let Some((cycle_els, cycle_rels)) = find_any_cycle(&adj) {
+        if let Some(&edge_id) = cycle_rels.last() {
+            let names: Vec<String> = cycle_els
+                .iter()
+                .filter_map(|id| project.elements.get(id).map(|e| e.name.clone()))
+                .collect();
+            out.push(Diagnostic {
+                id: format!("ARCHI004:{edge_id}"),
+                code: "ARCHI004".to_string(),
+                severity: Severity::Warning,
+                message: format!(
+                    "Cyclic ArchiMate structural hierarchy detected: {}",
+                    names.join(" -> ")
+                ),
+                diagram_id: None,
+                element_ids: cycle_els,
+                relation_ids: cycle_rels,
+                quick_fix: Some(QuickFix {
+                    id: format!("fix:archi:cycle:{edge_id}"),
+                    label: "Break structural cycle".to_string(),
+                    kind: QuickFixKind::RemoveRelation {
+                        relation_id: edge_id,
+                    },
+                }),
+            });
         }
     }
 }

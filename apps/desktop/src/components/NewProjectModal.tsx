@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, FilePlus2, Sparkles, X } from 'lucide-react';
+import { FolderOpen, FilePlus2, Layers, Sparkles, Upload, X } from 'lucide-react';
 import * as bridge from '../api/bridge';
 import { useI18n } from '../i18n';
-import type { DiagramKind } from '../types/nodus';
+import type { DiagramKind, ProjectMode } from '../types/nodus';
 
 interface NewProjectModalProps {
   open: boolean;
@@ -12,14 +12,22 @@ interface NewProjectModalProps {
     description: string,
     showcase: boolean,
     initialDiagram: DiagramKind | null,
+    mode: ProjectMode,
   ) => void;
+  onImportArchimate?: () => void;
   onClose: () => void;
 }
 
-export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreated, onClose }) => {
+export const NewProjectModal: React.FC<NewProjectModalProps> = ({
+  open,
+  onCreated,
+  onImportArchimate,
+  onClose,
+}) => {
   const { t } = useI18n();
   const [name, setName] = useState(t('newProject.defaultName'));
   const [description, setDescription] = useState('');
+  const [mode, setMode] = useState<ProjectMode>('modeling');
   const [template, setTemplate] = useState<'empty' | 'showcase'>('empty');
   const [initialDiagram, setInitialDiagram] = useState<DiagramKind | 'none'>('class');
   const [customPath, setCustomPath] = useState<string | null>(null);
@@ -28,6 +36,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreate
     if (open) {
       setName(t('newProject.defaultName'));
       setDescription('');
+      setMode('modeling');
       setTemplate('empty');
       setInitialDiagram('class');
       setCustomPath(null);
@@ -35,6 +44,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreate
   }, [open, t]);
 
   if (!open) return null;
+
+  const handleModeChange = (nextMode: ProjectMode) => {
+    setMode(nextMode);
+    setInitialDiagram(nextMode === 'archimate' ? 'archimate_view' : 'class');
+  };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,6 +59,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreate
       description.trim(),
       template === 'showcase',
       template === 'showcase' ? null : initialDiagram === 'none' ? null : initialDiagram,
+      mode,
     );
   };
 
@@ -85,6 +100,37 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreate
           </div>
 
           <div>
+            <div className="section-label">{t('archi.studioMode')}</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button
+                type="button"
+                className={`studio-mode-card ${mode === 'modeling' ? 'active' : ''}`}
+                onClick={() => handleModeChange('modeling')}
+              >
+                <div style={{ fontWeight: 700, fontSize: 12.5, color: '#F1F5F9', marginBottom: 2 }}>
+                  {t('archi.modeModeling')}
+                </div>
+                <div style={{ fontSize: 11, color: '#94A3B8', lineHeight: 1.35 }}>
+                  {t('archi.modeModelingDesc')}
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`studio-mode-card ${mode === 'archimate' ? 'active-cyan' : ''}`}
+                onClick={() => handleModeChange('archimate')}
+              >
+                <div style={{ fontWeight: 700, fontSize: 12.5, color: '#38BDF8', marginBottom: 2, display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <Layers size={12} />
+                  <span>{t('archi.modeArchimate')}</span>
+                </div>
+                <div style={{ fontSize: 11, color: '#94A3B8', lineHeight: 1.35 }}>
+                  {t('archi.modeArchimateDesc')}
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div>
             <div className="section-label">{t('newProject.template')}</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <button
@@ -121,10 +167,10 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreate
               >
                 <div style={{ fontWeight: 700, fontSize: 12.5, color: '#F1F5F9', marginBottom: 3, display: 'flex', alignItems: 'center', gap: 5 }}>
                   <Sparkles size={12} color="#38BDF8" />
-                  <span>{t('newProject.showcaseTitle')}</span>
+                  <span>{mode === 'archimate' ? t('archi.showcaseTitle') : t('newProject.showcaseTitle')}</span>
                 </div>
                 <div style={{ fontSize: 11.5, color: '#94A3B8', lineHeight: 1.35 }}>
-                  {t('newProject.showcaseDesc')}
+                  {mode === 'archimate' ? t('archi.showcaseDesc') : t('newProject.showcaseDesc')}
                 </div>
               </button>
             </div>
@@ -139,11 +185,20 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreate
                 onChange={(e) => setInitialDiagram(e.target.value as DiagramKind | 'none')}
               >
                 <option value="none">{t('newProject.initialNone')}</option>
-                <option value="class">{t('newProject.initialClass')}</option>
-                <option value="use_case">{t('newProject.initialUseCase')}</option>
-                <option value="sequence">{t('newProject.initialSequence')}</option>
-                <option value="bpmn">{t('newProject.initialBpmn')}</option>
-                <option value="eriksson_penker">{t('newProject.initialEp')}</option>
+                {mode === 'archimate' ? (
+                  <>
+                    <option value="archimate_view">{t('archi.initialView')}</option>
+                    <option value="archimate_sketch">{t('archi.initialSketch')}</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="class">{t('newProject.initialClass')}</option>
+                    <option value="use_case">{t('newProject.initialUseCase')}</option>
+                    <option value="sequence">{t('newProject.initialSequence')}</option>
+                    <option value="bpmn">{t('newProject.initialBpmn')}</option>
+                    <option value="eriksson_penker">{t('newProject.initialEp')}</option>
+                  </>
+                )}
               </select>
             </div>
           )}
@@ -171,13 +226,30 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onCreate
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 6, borderTop: '1px solid #232938' }}>
-            <button type="button" className="pill-btn" onClick={onClose}>
-              {t('common.cancel')}
-            </button>
-            <button type="submit" className="pill-btn primary">
-              {t('newProject.submit')}
-            </button>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: '1px solid #232938' }}>
+            <div>
+              {onImportArchimate && (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => {
+                    onClose();
+                    onImportArchimate();
+                  }}
+                >
+                  <Upload size={12} color="#34D399" />
+                  <span>{t('archi.importFile')}</span>
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="pill-btn" onClick={onClose}>
+                {t('common.cancel')}
+              </button>
+              <button type="submit" className="pill-btn primary">
+                {t('newProject.submit')}
+              </button>
+            </div>
           </div>
         </div>
       </form>

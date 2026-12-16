@@ -1,3 +1,4 @@
+import { ARCHI_CONCEPT_MAP, ARCHI_RELATIONS } from '../canvas/archimate';
 import {
   DIAGRAM_TYPE_CATALOG,
   findToolHint,
@@ -51,6 +52,20 @@ const SK_DIAGRAM_CATALOG: Record<
     description:
       'Modeluje procesy na vysokej úrovni so vstupmi, výstupmi, riadiacimi pravidlami, cieľmi (<<achieve>>) a podpornými zdrojmi.',
   },
+  archimate_view: {
+    group: 'ArchiMate 3.2',
+    title: 'ArchiMate 3.2 pohľad (View)',
+    defaultName: 'Vrstvový pohľad architektúry',
+    description:
+      'Podniková architektúra podľa štandardu ArchiMate 3.2 cez stratégie, biznis, aplikácie, technológie, motiváciu a migráciu.',
+  },
+  archimate_sketch: {
+    group: 'ArchiMate 3.2',
+    title: 'Architektonický náčrt (Sketch)',
+    defaultName: 'Architektonický náčrt',
+    description:
+      'Voľná workshopová tabuľa s lepiacimi lístkami, zoskupeniami a ľahkými väzbami.',
+  },
 };
 
 const SK_RELATIONS: Record<RelationKind, { label: string; description: string }> = {
@@ -77,6 +92,17 @@ const SK_RELATIONS: Record<RelationKind, { label: string; description: string }>
   ep_control: { label: '<<control>>', description: 'Pravidlo alebo politika riadiaca proces' },
   ep_achieve: { label: '<<achieve>>', description: 'Cieľ dosiahnutý vykonaním procesu (čiarkovaná)' },
   ep_supply: { label: '<<supply>>', description: 'Ľudia alebo IT systém podporujúci proces' },
+  archi_composition: { label: 'Kompozícia', description: 'Silný vzťah celok–časť v ArchiMate' },
+  archi_aggregation: { label: 'Agregácia', description: 'Voľnejšie združené zoskupenie prvkov' },
+  archi_assignment: { label: 'Priradenie', description: 'Priraďuje aktívnemu prvku správanie alebo artefakt' },
+  archi_realization: { label: 'Realizácia', description: 'Konkrétnejší prvok realizuje službu alebo požiadavku' },
+  archi_serving: { label: 'Poskytovanie', description: 'Poskytuje službu cieľovému prvku' },
+  archi_access: { label: 'Prístup', description: 'Prístup procesu alebo funkcie k dátam/objektu' },
+  archi_influence: { label: 'Vplyv', description: 'Pozitívny alebo negatívny vplyv na motiváciu' },
+  archi_association: { label: 'Asociácia', description: 'Všeobecné sémantické prepojenie' },
+  archi_triggering: { label: 'Spúšťanie', description: 'Časová alebo príčinná postupnosť' },
+  archi_flow: { label: 'Tok', description: 'Prenos dát, hodnoty alebo materiálu' },
+  archi_specialization: { label: 'Špecializácia', description: 'Dedičnosť rovnakého konceptového typu' },
 };
 
 const SK_TOOLS: Partial<
@@ -328,6 +354,8 @@ const SK_SECTIONS: Record<string, string> = {
   Events: 'Udalosti',
   'Tasks & Gateways': 'Úlohy a brány',
   'Business Process Elements': 'Prvky biznis procesu',
+  'ArchiMate Core': 'Základné prvky ArchiMate',
+  'Architecture Sketch': 'Architektonický náčrt',
   Common: 'Spoločné',
 };
 
@@ -387,12 +415,37 @@ export function getLocalizedToolHint(
 ): string | null {
   if (locale !== 'sk') return findToolHint(kind, tool, relationKind);
   if (tool === 'select' || tool === 'pan') return null;
+  if (tool === 'magic_connect') {
+    return 'MAGICKÉ PREPOJENIE · Potiahnite zo zdroja na cieľ a vyberte platný vzťah ArchiMate · Esc zrušiť';
+  }
   if (tool === 'connect') {
     const rel = SK_RELATIONS[relationKind];
     const lbl = rel?.label ?? relationKind;
     return `${lbl.toUpperCase()} · Potiahnite zo zdrojového uzla na cieľový · Esc zrušiť`;
   }
+  if (tool.startsWith('create_archi_')) {
+    const slug = tool.slice('create_archi_'.length) as keyof typeof ARCHI_CONCEPT_MAP;
+    const meta = ARCHI_CONCEPT_MAP[slug];
+    if (meta) {
+      return `${meta.labelSk.toUpperCase()} · Kliknite na plátno (alebo do kontajnera) pre umiestnenie · Esc zrušiť`;
+    }
+  }
+  if (tool === 'create_sketch_sticky') {
+    return 'LEPIACI LÍSTOK · Kliknite na plátno pre pridanie poznámky · Esc zrušiť';
+  }
+  if (tool === 'create_sketch_group') {
+    return 'SKUPINA NÁČRTU · Kliknite na plátno pre vytvorenie rámca · Esc zrušiť';
+  }
   const tr = SK_TOOLS[tool];
   if (tr) return tr.hint;
   return findToolHint(kind, tool, relationKind);
+}
+
+export function getLocalizedArchiRelationLabel(
+  locale: Locale,
+  kind: RelationKind | string,
+): string {
+  const relMeta = ARCHI_RELATIONS.find((r) => r.relationKind === kind || r.kind === kind);
+  if (!relMeta) return kind;
+  return locale === 'sk' ? relMeta.labelSk : relMeta.labelEn;
 }

@@ -1,5 +1,6 @@
 //! Pure Rust domain, diagram projection, CommandBus, DSL, linter, Git storage, and vector exporters.
 
+pub mod archimate;
 pub mod command;
 pub mod diagram;
 pub mod dsl;

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::archimate::{ArchiAspect, ArchiConcept, ArchiLayer};
 use crate::diagram::{Diagram, DiagramKind, DiagramNode, EdgeRouting, Point, PortSide};
 use crate::dsl::signature::{format_attribute, format_operation};
 use crate::model::{
@@ -134,13 +135,32 @@ pub fn export_svg(project: &Project, diagram_id: Uuid, theme: SvgTheme) -> Resul
     let node_by_el: BTreeMap<Uuid, &DiagramNode> =
         diag.nodes.iter().map(|n| (n.element_id, n)).collect();
 
-    // Sort nodes by z-order: pools, lanes, boundaries, fragments first; boundary events last
+    let parent_depth = |mut nid: Uuid| -> i32 {
+        let mut d = 0;
+        let mut guard = 0;
+        while guard < 16 {
+            guard += 1;
+            let Some(cur) = diag.nodes.iter().find(|n| n.id == nid) else {
+                break;
+            };
+            let Some(pid) = cur.parent_node_id else {
+                break;
+            };
+            d += 1;
+            nid = pid;
+        }
+        d
+    };
+
+    // Sort nodes by z-order: pools, lanes, boundaries, groups first; nested depth ascending; boundary events last
     let mut ordered_nodes: Vec<&DiagramNode> = diag.nodes.iter().collect();
     ordered_nodes.sort_by_key(|n| {
         let kind_rank = match project.elements.get(&n.element_id).map(|e| &e.kind) {
             Some(ElementKind::Pool) => -20,
             Some(ElementKind::Swimlane) => -15,
+            Some(ElementKind::SketchGroup) => -12,
             Some(ElementKind::SystemBoundary | ElementKind::PackageNode) => -10,
+            Some(ElementKind::ArchiMate { concept }) if concept.is_container_like() => -8,
             Some(ElementKind::CombinedFragment { .. }) => -5,
             Some(ElementKind::BpmnEvent {
                 event_kind: BpmnEventKind::Boundary,
@@ -148,14 +168,14 @@ pub fn export_svg(project: &Project, diagram_id: Uuid, theme: SvgTheme) -> Resul
             }) => 10,
             _ => 0,
         };
-        (kind_rank, n.z_index)
+        (kind_rank, parent_depth(n.id), n.z_index)
     });
 
-    // Draw background container nodes first (Pools, Swimlanes, Boundaries, Fragments)
+    // Draw background container nodes first (Pools, Swimlanes, Boundaries, Fragments, Sketch Groups)
     for node in &ordered_nodes {
         if let Some(el) = project.elements.get(&node.element_id) {
             if is_background_container(&el.kind) {
-                render_node_svg(&mut svg, project, diag, node, el, pal);
+                render_node_svg(&mut svg, project, diag, node, el, pal, theme);
             }
         }
     }
@@ -170,7 +190,7 @@ pub fn export_svg(project: &Project, diagram_id: Uuid, theme: SvgTheme) -> Resul
         for node in &ordered_nodes {
             if let Some(el) = project.elements.get(&node.element_id) {
                 if !is_background_container(&el.kind) {
-                    render_node_svg(&mut svg, project, diag, node, el, pal);
+                    render_node_svg(&mut svg, project, diag, node, el, pal, theme);
                 }
             }
         }
@@ -180,15 +200,29 @@ pub fn export_svg(project: &Project, diagram_id: Uuid, theme: SvgTheme) -> Resul
             }
         }
     } else {
+        for node in &ordered_nodes {
+            if let Some(el) = project.elements.get(&node.element_id) {
+                if !is_background_container(&el.kind)
+                    && matches!(&el.kind, ElementKind::ArchiMate { concept } if concept.is_container_like())
+                {
+                    render_node_svg(&mut svg, project, diag, node, el, pal, theme);
+                }
+            }
+        }
         for edge in &diag.edges {
             if let Some(rel) = project.relations.get(&edge.relation_id) {
+                if is_hidden_nested_edge(&node_by_el, rel) {
+                    continue;
+                }
                 render_edge_svg(&mut svg, diag, edge, rel, &node_by_el, pal);
             }
         }
         for node in &ordered_nodes {
             if let Some(el) = project.elements.get(&node.element_id) {
-                if !is_background_container(&el.kind) {
-                    render_node_svg(&mut svg, project, diag, node, el, pal);
+                if !is_background_container(&el.kind)
+                    && !matches!(&el.kind, ElementKind::ArchiMate { concept } if concept.is_container_like())
+                {
+                    render_node_svg(&mut svg, project, diag, node, el, pal, theme);
                 }
             }
         }
@@ -206,7 +240,28 @@ fn is_background_container(kind: &ElementKind) -> bool {
             | ElementKind::SystemBoundary
             | ElementKind::PackageNode
             | ElementKind::CombinedFragment { .. }
+            | ElementKind::SketchGroup
     )
+}
+
+fn is_hidden_nested_edge(
+    node_by_el: &BTreeMap<Uuid, &DiagramNode>,
+    rel: &Relation,
+) -> bool {
+    if !matches!(
+        rel.kind,
+        RelationKind::ArchiComposition
+            | RelationKind::ArchiAggregation
+            | RelationKind::ArchiAssignment
+            | RelationKind::ArchiRealization
+    ) {
+        return false;
+    }
+    let (Some(src), Some(dst)) = (node_by_el.get(&rel.source_id), node_by_el.get(&rel.target_id))
+    else {
+        return false;
+    };
+    dst.parent_node_id == Some(src.id) || src.parent_node_id == Some(dst.id)
 }
 
 fn compute_bounds(diag: &Diagram) -> (f64, f64, f64, f64) {
@@ -308,6 +363,7 @@ fn render_node_svg(
     node: &DiagramNode,
     el: &Element,
     pal: &Palette,
+    theme: SvgTheme,
 ) {
     let x = node.x;
     let y = node.y;
@@ -842,7 +898,235 @@ fn render_node_svg(
                 fg = pal.text_primary
             );
         }
+        ElementKind::ArchiMate { concept } => {
+            render_archimate_node_svg(svg, x, y, w, h, &name, el, *concept, pal, theme);
+        }
+        ElementKind::SketchSticky { color } => {
+            let color_key = color.as_deref().unwrap_or("");
+            let fill = match (theme, color_key) {
+                (SvgTheme::PrintLight, "emerald") => "#D1FAE5",
+                (SvgTheme::PrintLight, "cyan") => "#CFFAFE",
+                (SvgTheme::PrintLight, "violet") => "#EDE9FE",
+                (SvgTheme::PrintLight, "rose") => "#FFE4E6",
+                (SvgTheme::PrintLight, _) => "#FEF3C7",
+                (SvgTheme::DarkStudio, "emerald") => "#122620",
+                (SvgTheme::DarkStudio, "cyan") => "#102432",
+                (SvgTheme::DarkStudio, "violet") => "#1F1833",
+                (SvgTheme::DarkStudio, "rose") => "#2C161D",
+                (SvgTheme::DarkStudio, _) => "#272112",
+            };
+            let accent = match color_key {
+                "emerald" => pal.emerald,
+                "cyan" => pal.cyan,
+                "violet" => pal.violet,
+                "rose" => pal.coral,
+                _ => pal.amber,
+            };
+            let fold = 14.0;
+            let pts = format!(
+                "{x},{y} {fx},{y} {x2},{fy} {x2},{y2} {x},{y2}",
+                fx = x + w - fold,
+                x2 = x + w,
+                fy = y + fold,
+                y2 = y + h
+            );
+            let _ = writeln!(
+                svg,
+                r#"<polygon points="{pts}" fill="{fill}" stroke="{accent}" stroke-width="1.4" />
+<text x="{tx}" y="{ty}" fill="{fg}" font-family="'Roboto Condensed', sans-serif" font-size="13" font-weight="600">{name}</text>"#,
+                tx = x + 12.0,
+                ty = y + 24.0,
+                fg = pal.text_primary
+            );
+            if !el.documentation.trim().is_empty() {
+                let doc = esc(el.documentation.lines().next().unwrap_or(""));
+                let _ = writeln!(
+                    svg,
+                    r#"<text x="{tx}" y="{dy}" fill="{sec}" font-family="'Roboto Condensed', sans-serif" font-size="11">{doc}</text>"#,
+                    tx = x + 12.0,
+                    dy = y + 44.0,
+                    sec = pal.text_secondary
+                );
+            }
+        }
+        ElementKind::SketchGroup => {
+            let tab_w = (w * 0.36).clamp(110.0, 210.0);
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{x}" y="{y}" width="{tab_w}" height="22" rx="4" fill="{bg}" fill-opacity="0.7" stroke="{border}" stroke-width="1.2" stroke-dasharray="5 3" />
+<rect x="{x}" y="{by}" width="{w}" height="{bh}" rx="6" fill="{bg}" fill-opacity="0.28" stroke="{border}" stroke-width="1.2" stroke-dasharray="5 3" />
+<text x="{tx}" y="{ty}" fill="{sec}" font-family="'Oswald', sans-serif" font-size="12" font-weight="600">{name}</text>"#,
+                bg = pal.card_bot,
+                border = pal.card_border,
+                by = y + 20.0,
+                bh = (h - 20.0).max(24.0),
+                tx = x + 10.0,
+                ty = y + 15.0,
+                sec = pal.text_secondary
+            );
+        }
     }
+}
+
+fn archi_layer_accent(layer: ArchiLayer) -> &'static str {
+    match layer {
+        ArchiLayer::Strategy => "#F59E0B",
+        ArchiLayer::Business => "#EAB308",
+        ArchiLayer::Application => "#38BDF8",
+        ArchiLayer::Technology => "#34D399",
+        ArchiLayer::Physical => "#10B981",
+        ArchiLayer::Motivation => "#A78BFA",
+        ArchiLayer::Implementation => "#FB7185",
+        ArchiLayer::Other => "#94A3B8",
+    }
+}
+
+fn archi_layer_classic_fill(concept: ArchiConcept) -> &'static str {
+    match concept {
+        ArchiConcept::Grouping => "#F1F5F9",
+        ArchiConcept::Location => "#FFE8CC",
+        _ => match concept.layer() {
+            ArchiLayer::Strategy => "#F5DEC4",
+            ArchiLayer::Business => "#FFFFB5",
+            ArchiLayer::Application => "#B5FFFF",
+            ArchiLayer::Technology => "#C9E7B7",
+            ArchiLayer::Physical => "#C9E7B7",
+            ArchiLayer::Motivation => "#CCCCFF",
+            ArchiLayer::Implementation => "#FFE0E0",
+            ArchiLayer::Other => "#E2E8F0",
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_archimate_node_svg(
+    svg: &mut String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    name: &str,
+    el: &Element,
+    concept: ArchiConcept,
+    pal: &Palette,
+    theme: SvgTheme,
+) {
+    if matches!(concept, ArchiConcept::AndJunction | ArchiConcept::OrJunction) {
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let r = (w.min(h) * 0.42).max(8.0);
+        let fill = if concept == ArchiConcept::AndJunction {
+            pal.text_primary
+        } else {
+            pal.bg
+        };
+        let _ = writeln!(
+            svg,
+            r#"<circle cx="{cx}" cy="{cy}" r="{r}" fill="{fill}" stroke="{stroke}" stroke-width="2" />"#,
+            stroke = pal.text_primary
+        );
+        return;
+    }
+
+    let accent = archi_layer_accent(concept.layer());
+    let classic = theme == SvgTheme::PrintLight;
+    let fill = if classic {
+        archi_layer_classic_fill(concept)
+    } else {
+        "url(#nodusCardGrad)"
+    };
+    let fg = if classic { "#0F172A" } else { pal.text_primary };
+    let sec = if classic { "#334155" } else { pal.text_muted };
+    let stroke = if classic { "#475569" } else { accent };
+    let aspect = concept.aspect();
+
+    if concept == ArchiConcept::Grouping {
+        let tab_w = (w * 0.42).clamp(110.0, 220.0);
+        let _ = writeln!(
+            svg,
+            r#"<rect x="{x}" y="{y}" width="{tab_w}" height="22" fill="{fill}" fill-opacity="0.72" stroke="{stroke}" stroke-width="1.4" stroke-dasharray="5 3" />
+<rect x="{x}" y="{by}" width="{w}" height="{bh}" fill="{fill}" fill-opacity="0.45" stroke="{stroke}" stroke-width="1.4" stroke-dasharray="5 3" />
+<text x="{tx}" y="{ty}" fill="{fg}" font-family="'Oswald', sans-serif" font-size="13" font-weight="600">{name}</text>"#,
+            by = y + 22.0,
+            bh = (h - 22.0).max(24.0),
+            tx = x + 10.0,
+            ty = y + 15.0
+        );
+        return;
+    }
+
+    let corner_path = match aspect {
+        ArchiAspect::Motivation => {
+            let c = 9.0;
+            Some(format!(
+                "{x0},{y} {x1},{y} {x2},{y1} {x2},{y2} {x1},{y3} {x0},{y3} {x},{y2} {x},{y1}",
+                x0 = x + c,
+                x1 = x + w - c,
+                x2 = x + w,
+                y1 = y + c,
+                y2 = y + h - c,
+                y3 = y + h
+            ))
+        }
+        _ => None,
+    };
+
+    if let Some(pts) = corner_path {
+        let _ = writeln!(
+            svg,
+            r#"<polygon points="{pts}" fill="{fill}" stroke="{stroke}" stroke-width="1.4" />"#,
+        );
+    } else {
+        let rx = if matches!(aspect, ArchiAspect::Behavior) {
+            10.0
+        } else {
+            3.0
+        };
+        let fill_op = if concept.is_container_like() && !classic {
+            "0.78"
+        } else {
+            "1"
+        };
+        let _ = writeln!(
+            svg,
+            r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}" fill-opacity="{fill_op}" stroke="{stroke}" stroke-width="1.4" />"#,
+        );
+    }
+
+    if !classic {
+        let _ = writeln!(
+            svg,
+            r#"<rect x="{x}" y="{y}" width="{w}" height="3" rx="1.5" fill="{accent}" />"#,
+        );
+    }
+
+    let stereo = el.stereotype.as_deref().unwrap_or(concept.label());
+    let st_esc = esc(stereo);
+    let tx = if concept.is_container_like() {
+        x + 12.0
+    } else {
+        x + w * 0.5
+    };
+    let anchor = if concept.is_container_like() {
+        "start"
+    } else {
+        "middle"
+    };
+    let sy = if concept.is_container_like() {
+        y + 18.0
+    } else {
+        y + h * 0.5 - 6.0
+    };
+    let ny = if concept.is_container_like() {
+        y + 34.0
+    } else {
+        y + h * 0.5 + 14.0
+    };
+    let _ = writeln!(
+        svg,
+        r#"<text x="{tx}" y="{sy}" text-anchor="{anchor}" fill="{sec}" font-family="'Roboto Condensed', sans-serif" font-size="10">&lt;&lt;{st_esc}&gt;&gt;</text>
+<text x="{tx}" y="{ny}" text-anchor="{anchor}" fill="{fg}" font-family="'Oswald', sans-serif" font-size="14" font-weight="600">{name}</text>"#
+    );
 }
 
 fn ep_goal_cloud_path(x: f64, y: f64, w: f64, h: f64) -> String {
@@ -911,6 +1195,7 @@ fn render_edge_svg(
         (pts, p_end, prev)
     };
 
+    let dotted = rel.kind == RelationKind::ArchiAccess;
     let dashed = matches!(
         rel.kind,
         RelationKind::Realization
@@ -922,8 +1207,17 @@ fn render_edge_svg(
             | RelationKind::MessageFlow
             | RelationKind::DataAssociation
             | RelationKind::EpAchieve
+            | RelationKind::ArchiRealization
+            | RelationKind::ArchiFlow
+            | RelationKind::ArchiInfluence
     );
-    let dash_attr = if dashed { r#" stroke-dasharray="5 4""# } else { "" };
+    let dash_attr = if dotted {
+        r#" stroke-dasharray="2 3""#
+    } else if dashed {
+        r#" stroke-dasharray="5 4""#
+    } else {
+        ""
+    };
     let path_d = build_rounded_polyline(&pts, 6.0);
     let stroke = if rel.kind.is_sequence_message() {
         pal.text_secondary
@@ -937,22 +1231,43 @@ fn render_edge_svg(
     );
 
     // Draw target arrowhead
-    draw_arrowhead_svg(svg, prev, p_end, rel.kind, stroke, pal);
+    draw_arrowhead_svg(svg, prev, p_end, rel, stroke, pal);
 
     // Draw source diamond for Aggregation / Composition
     if matches!(
         rel.kind,
-        RelationKind::Aggregation | RelationKind::Composition
+        RelationKind::Aggregation
+            | RelationKind::Composition
+            | RelationKind::ArchiAggregation
+            | RelationKind::ArchiComposition
     ) && pts.len() >= 2
     {
         draw_diamond_svg(
             svg,
             pts[0],
             pts[1],
-            rel.kind == RelationKind::Composition,
+            matches!(
+                rel.kind,
+                RelationKind::Composition | RelationKind::ArchiComposition
+            ),
             stroke,
             pal,
         );
+    } else if rel.kind == RelationKind::ArchiAssignment && pts.len() >= 2 {
+        let _ = writeln!(
+            svg,
+            r#"<circle cx="{cx}" cy="{cy}" r="3.5" fill="{stroke}" />"#,
+            cx = pts[0].x,
+            cy = pts[0].y
+        );
+    } else if rel.kind == RelationKind::ArchiAccess
+        && matches!(
+            rel.access_type,
+            Some(crate::archimate::ArchiAccessType::ReadWrite)
+        )
+        && pts.len() >= 2
+    {
+        draw_open_arrow_svg(svg, pts[1], pts[0], stroke);
     }
 
     // Label at midpoint
@@ -1087,18 +1402,56 @@ fn build_rounded_polyline(pts: &[Point], radius: f64) -> String {
     d
 }
 
+fn draw_open_arrow_svg(svg: &mut String, from: Point, tip: Point, stroke: &str) {
+    let angle = (tip.y - from.y).atan2(tip.x - from.x);
+    let len = 9.0;
+    let spread = 0.45;
+    let p1x = tip.x - len * (angle - spread).cos();
+    let p1y = tip.y - len * (angle - spread).sin();
+    let p2x = tip.x - len * (angle + spread).cos();
+    let p2y = tip.y - len * (angle + spread).sin();
+    let _ = writeln!(
+        svg,
+        r#"<polyline points="{p1x},{p1y} {tx},{ty} {p2x},{p2y}" fill="none" stroke="{stroke}" stroke-width="1.6" />"#,
+        tx = tip.x,
+        ty = tip.y
+    );
+}
+
 fn draw_arrowhead_svg(
     svg: &mut String,
     from: Point,
     tip: Point,
-    kind: RelationKind,
+    rel: &Relation,
     stroke: &str,
     pal: &Palette,
 ) {
+    let kind = rel.kind;
     if matches!(
         kind,
-        RelationKind::Association | RelationKind::Aggregation | RelationKind::Composition | RelationKind::NoteLink
+        RelationKind::Association
+            | RelationKind::Aggregation
+            | RelationKind::Composition
+            | RelationKind::NoteLink
+            | RelationKind::ArchiAggregation
+            | RelationKind::ArchiComposition
     ) {
+        return;
+    }
+    if kind == RelationKind::ArchiAssociation {
+        if rel.is_directed {
+            draw_open_arrow_svg(svg, from, tip, stroke);
+        }
+        return;
+    }
+    if kind == RelationKind::ArchiAccess {
+        if matches!(
+            rel.access_type,
+            None | Some(crate::archimate::ArchiAccessType::Write)
+                | Some(crate::archimate::ArchiAccessType::ReadWrite)
+        ) {
+            draw_open_arrow_svg(svg, from, tip, stroke);
+        }
         return;
     }
     let angle = (tip.y - from.y).atan2(tip.x - from.x);
@@ -1110,7 +1463,10 @@ fn draw_arrowhead_svg(
     let p2y = tip.y - len * (angle + spread).sin();
 
     match kind {
-        RelationKind::Generalization | RelationKind::Realization => {
+        RelationKind::Generalization
+        | RelationKind::Realization
+        | RelationKind::ArchiRealization
+        | RelationKind::ArchiSpecialization => {
             let _ = writeln!(
                 svg,
                 r#"<polygon points="{tx},{ty} {p1x},{p1y} {p2x},{p2y}" fill="{bg}" stroke="{stroke}" stroke-width="1.6" />"#,
@@ -1119,7 +1475,14 @@ fn draw_arrowhead_svg(
                 bg = pal.bg
             );
         }
-        RelationKind::SyncMessage | RelationKind::SequenceFlow | RelationKind::EpInput | RelationKind::EpOutput | RelationKind::EpControl | RelationKind::EpSupply => {
+        RelationKind::SyncMessage
+        | RelationKind::SequenceFlow
+        | RelationKind::EpInput
+        | RelationKind::EpOutput
+        | RelationKind::EpControl
+        | RelationKind::EpSupply
+        | RelationKind::ArchiTriggering
+        | RelationKind::ArchiFlow => {
             let _ = writeln!(
                 svg,
                 r#"<polygon points="{tx},{ty} {p1x},{p1y} {p2x},{p2y}" fill="{stroke}" />"#,
@@ -1128,12 +1491,7 @@ fn draw_arrowhead_svg(
             );
         }
         _ => {
-            let _ = writeln!(
-                svg,
-                r#"<polyline points="{p1x},{p1y} {tx},{ty} {p2x},{p2y}" fill="none" stroke="{stroke}" stroke-width="1.6" />"#,
-                tx = tip.x,
-                ty = tip.y
-            );
+            draw_open_arrow_svg(svg, from, tip, stroke);
         }
     }
 }

@@ -3,6 +3,7 @@ import { Check, Download, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { APP_VERSION } from '../settings/types';
 import type { UpdateStatus } from '../types/nodus';
+import { MarkdownView } from './MarkdownView';
 
 interface UpdateModalProps {
   open: boolean;
@@ -85,21 +86,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
 
               {status.body && status.body.trim() && (
-                <div
-                  style={{
-                    maxHeight: 200,
-                    overflow: 'auto',
-                    padding: 10,
-                    borderRadius: 8,
-                    border: '1px solid #232938',
-                    background: '#080A0F',
-                    fontSize: 12,
-                    color: '#CBD5E1',
-                    lineHeight: 1.5,
-                    whiteSpace: 'pre-wrap',
-                  }}
-                >
-                  {status.body.trim()}
+                <div className="update-notes-box">
+                  <MarkdownView content={status.body.trim()} />
                 </div>
               )}
 

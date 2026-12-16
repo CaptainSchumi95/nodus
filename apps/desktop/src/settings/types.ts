@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.4.1';
+export const APP_VERSION = '0.5.0';
 export const APP_STAGE = 'BETA';
 export const SETTINGS_STORAGE_KEY = 'nodus.app.settings.v1';
 const EMPTY_STARTUP_MIGRATION_KEY = 'nodus.migrated.emptyStartup.v1';
@@ -11,6 +11,7 @@ export type GridStyle = 'dots' | 'lines' | 'cross' | 'none';
 export type MinimapMode = 'xray' | 'always' | 'off';
 export type StartupBehavior = 'empty' | 'last_project' | 'showcase' | 'new_project_modal';
 export type ExportThemePref = 'dark' | 'light';
+export type ArchimateColorStyle = 'nodus_dark' | 'archi_classic';
 export type SettingsTab =
   | 'general'
   | 'appearance'
@@ -56,6 +57,7 @@ export interface AppSettings {
   density: UiDensity;
   reducedMotion: boolean;
   showAttributionBadges: boolean;
+  archimateColorStyle: ArchimateColorStyle;
 
   // Canvas & Interaction
   gridStyle: GridStyle;
@@ -92,6 +94,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   density: 'comfortable',
   reducedMotion: false,
   showAttributionBadges: true,
+  archimateColorStyle: 'nodus_dark',
 
   gridStyle: 'dots',
   gridSize: 20,
@@ -163,6 +166,11 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     ),
     reducedMotion: bool('reducedMotion', DEFAULT_SETTINGS.reducedMotion),
     showAttributionBadges: bool('showAttributionBadges', DEFAULT_SETTINGS.showAttributionBadges),
+    archimateColorStyle: pickOne(
+      obj.archimateColorStyle,
+      ['nodus_dark', 'archi_classic'] as const,
+      DEFAULT_SETTINGS.archimateColorStyle,
+    ),
 
     gridStyle: pickOne(
       obj.gridStyle,

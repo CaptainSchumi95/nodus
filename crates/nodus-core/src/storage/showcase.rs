@@ -532,6 +532,7 @@ fn build_showcase(baseline: bool) -> Project {
         id: order_system_id,
         name: "ORDER_SYSTEM".to_string(),
         kind: DiagramKind::Class,
+        viewpoint: None,
         file_slug: "order_system".to_string(),
         nodes: class_nodes,
         edges: class_edges,
@@ -860,6 +861,7 @@ fn build_showcase(baseline: bool) -> Project {
         id: bpmn_diag_id,
         name: "FULFILLMENT_BPMN".to_string(),
         kind: DiagramKind::Bpmn,
+        viewpoint: None,
         file_slug: "fulfillment_bpmn".to_string(),
         nodes: vec![
             nd_pool,
@@ -1024,6 +1026,7 @@ fn build_showcase(baseline: bool) -> Project {
         id: ep_diag_id,
         name: "ERIKSSON_PENKER".to_string(),
         kind: DiagramKind::ErikssonPenker,
+        viewpoint: None,
         file_slug: "eriksson_penker".to_string(),
         nodes: vec![
             mk_node("nd:ep:goal", ep_goal_id, 355.0, 68.0, 224.0, 92.0),
@@ -1133,6 +1136,7 @@ fn build_showcase(baseline: bool) -> Project {
         id: seq_diag_id,
         name: "CHECKOUT_SEQ".to_string(),
         kind: DiagramKind::Sequence,
+        viewpoint: None,
         file_slug: "checkout_seq".to_string(),
         nodes: vec![
             mk_node("nd:seq:cust", ll_cust_id, 120.0, 72.0, 166.0, 48.0),
@@ -1280,6 +1284,7 @@ fn build_showcase(baseline: bool) -> Project {
         id: uc_diag_id,
         name: "USE_CASES".to_string(),
         kind: DiagramKind::UseCase,
+        viewpoint: None,
         file_slug: "use_cases".to_string(),
         nodes: vec![
             mk_node("nd:uc:bnd", uc_boundary_id, 270.0, 55.0, 520.0, 470.0),
@@ -1314,6 +1319,7 @@ fn build_showcase(baseline: bool) -> Project {
         name: "E-Commerce Order Platform".to_string(),
         version: "0.1.0".to_string(),
         description: "Multi-notation showcase architecture across UML Class, Use Case, Sequence, BPMN 2.0, and Eriksson-Penker.".to_string(),
+        mode: crate::archimate::ProjectMode::Modeling,
         packages,
         elements,
         relations,
@@ -1389,6 +1395,9 @@ fn insert_rel(
             order: 0,
             fragment_id: None,
             operand_index: None,
+            access_type: None,
+            influence_strength: None,
+            is_directed: false,
             last_actor: ActorTag::Human,
         },
     );

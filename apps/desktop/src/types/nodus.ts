@@ -1,5 +1,139 @@
 export type ActorTag = 'human' | 'ai_agent' | 'script' | 'file_watcher' | 'system';
 
+export type ProjectMode = 'modeling' | 'archimate';
+export type ArchimateColorStyle = 'nodus_dark' | 'archi_classic';
+
+export type ArchiLayer =
+  | 'strategy'
+  | 'business'
+  | 'application'
+  | 'technology'
+  | 'physical'
+  | 'motivation'
+  | 'implementation'
+  | 'other';
+
+export type ArchiAspect =
+  | 'active_structure'
+  | 'behavior'
+  | 'passive_structure'
+  | 'motivation'
+  | 'strategy'
+  | 'implementation'
+  | 'composite';
+
+export type ArchiConcept =
+  // Strategy (4)
+  | 'resource'
+  | 'capability'
+  | 'value_stream'
+  | 'course_of_action'
+  // Business (13)
+  | 'business_actor'
+  | 'business_role'
+  | 'business_collaboration'
+  | 'business_interface'
+  | 'business_process'
+  | 'business_function'
+  | 'business_interaction'
+  | 'business_event'
+  | 'business_service'
+  | 'business_object'
+  | 'contract'
+  | 'representation'
+  | 'product'
+  // Application (9)
+  | 'application_component'
+  | 'application_collaboration'
+  | 'application_interface'
+  | 'application_function'
+  | 'application_interaction'
+  | 'application_process'
+  | 'application_event'
+  | 'application_service'
+  | 'data_object'
+  // Technology (13)
+  | 'node'
+  | 'device'
+  | 'system_software'
+  | 'technology_collaboration'
+  | 'technology_interface'
+  | 'path'
+  | 'communication_network'
+  | 'technology_function'
+  | 'technology_process'
+  | 'technology_interaction'
+  | 'technology_event'
+  | 'technology_service'
+  | 'artifact'
+  // Physical (4)
+  | 'equipment'
+  | 'facility'
+  | 'distribution_network'
+  | 'material'
+  // Motivation (10)
+  | 'stakeholder'
+  | 'driver'
+  | 'assessment'
+  | 'goal'
+  | 'outcome'
+  | 'principle'
+  | 'requirement'
+  | 'constraint'
+  | 'meaning'
+  | 'value'
+  // Implementation & Migration (5)
+  | 'work_package'
+  | 'deliverable'
+  | 'implementation_event'
+  | 'plateau'
+  | 'gap'
+  // Other & Junctions (4)
+  | 'grouping'
+  | 'location'
+  | 'and_junction'
+  | 'or_junction';
+
+export type ArchiRelationKind =
+  | 'composition'
+  | 'aggregation'
+  | 'assignment'
+  | 'realization'
+  | 'serving'
+  | 'access'
+  | 'influence'
+  | 'association'
+  | 'triggering'
+  | 'flow'
+  | 'specialization';
+
+export type ArchiAccessType = 'access' | 'read' | 'write' | 'read_write';
+
+export type ArchiViewpoint =
+  | 'total'
+  | 'organization'
+  | 'business_process_cooperation'
+  | 'product'
+  | 'layered'
+  | 'physical'
+  | 'service_realization'
+  | 'application_cooperation'
+  | 'application_usage'
+  | 'technology'
+  | 'technology_usage'
+  | 'information_structure'
+  | 'stakeholder'
+  | 'goal_realization'
+  | 'requirements_realization'
+  | 'motivation'
+  | 'strategy'
+  | 'capability_map'
+  | 'outcome_realization'
+  | 'resource_map'
+  | 'project'
+  | 'migration'
+  | 'implementation_and_migration';
+
 export type Visibility = 'public' | 'private' | 'protected' | 'package';
 
 export interface Attribute {
@@ -59,7 +193,10 @@ export type ElementKind =
   | { type: 'data_store'; data: { capacity: string | null } }
   | { type: 'ep_process'; data: { owner: string | null } }
   | { type: 'ep_resource'; data: { resource_kind: EpResourceKind; is_rule: boolean } }
-  | { type: 'ep_goal'; data: { metric: string | null } };
+  | { type: 'ep_goal'; data: { metric: string | null } }
+  | { type: 'archimate'; data: { concept: ArchiConcept } }
+  | { type: 'sketch_sticky'; data: { color?: string | null } }
+  | { type: 'sketch_group' };
 
 export interface Element {
   id: string;
@@ -96,7 +233,18 @@ export type RelationKind =
   | 'ep_output'
   | 'ep_control'
   | 'ep_achieve'
-  | 'ep_supply';
+  | 'ep_supply'
+  | 'archi_composition'
+  | 'archi_aggregation'
+  | 'archi_assignment'
+  | 'archi_realization'
+  | 'archi_serving'
+  | 'archi_access'
+  | 'archi_influence'
+  | 'archi_association'
+  | 'archi_triggering'
+  | 'archi_flow'
+  | 'archi_specialization';
 
 export interface Relation {
   id: string;
@@ -111,10 +259,20 @@ export interface Relation {
   order: number;
   fragment_id: string | null;
   operand_index: number | null;
+  access_type?: ArchiAccessType | null;
+  influence_strength?: string | null;
+  is_directed?: boolean;
   last_actor: ActorTag;
 }
 
-export type DiagramKind = 'class' | 'use_case' | 'sequence' | 'bpmn' | 'eriksson_penker';
+export type DiagramKind =
+  | 'class'
+  | 'use_case'
+  | 'sequence'
+  | 'bpmn'
+  | 'eriksson_penker'
+  | 'archimate_view'
+  | 'archimate_sketch';
 export type PortSide = 'auto' | 'top' | 'right' | 'bottom' | 'left';
 export type EdgeRouting = 'orthogonal' | 'straight';
 
@@ -166,6 +324,7 @@ export interface Diagram {
   id: string;
   name: string;
   kind: DiagramKind;
+  viewpoint?: ArchiViewpoint | null;
   file_slug: string;
   nodes: DiagramNode[];
   edges: DiagramEdge[];
@@ -184,6 +343,7 @@ export interface Project {
   id: string;
   name: string;
   version: string;
+  mode?: ProjectMode;
   description: string;
   packages: Record<string, Package>;
   elements: Record<string, Element>;
@@ -473,12 +633,13 @@ export interface CopilotResponse {
   usage?: TokenUsage | null;
 }
 
-export type ViewMode = 'diagram' | 'xray' | 'git_diff';
+export type ViewMode = 'diagram' | 'xray' | 'git_diff' | 'archi_matrix';
 
 export type ActiveTool =
   | 'select'
   | 'pan'
   | 'connect'
+  | 'magic_connect'
   | 'create_class'
   | 'create_abstract_class'
   | 'create_interface'
@@ -517,4 +678,7 @@ export type ActiveTool =
   | 'create_ep_physical'
   | 'create_ep_rule'
   | 'create_ep_people'
-  | 'create_ep_system';
+  | 'create_ep_system'
+  | 'create_sketch_sticky'
+  | 'create_sketch_group'
+  | `create_archi_${ArchiConcept}`;

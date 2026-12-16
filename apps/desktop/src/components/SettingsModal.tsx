@@ -864,6 +864,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-pressed={settings.showAttributionBadges}
                     />
                   </div>
+
+                  <div className="settings-row">
+                    <div className="settings-row-info">
+                      <div className="settings-row-title">{t('settings.appearance.archiStyle')}</div>
+                      <div className="settings-row-desc">{t('settings.appearance.archiStyleDesc')}</div>
+                    </div>
+                    <div className="seg-choice-group">
+                      <button
+                        type="button"
+                        className={`seg-choice ${settings.archimateColorStyle === 'nodus_dark' ? 'active' : ''}`}
+                        onClick={() => updateSettings({ archimateColorStyle: 'nodus_dark' })}
+                      >
+                        {t('settings.appearance.archiNodusDark')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-choice ${settings.archimateColorStyle === 'archi_classic' ? 'active' : ''}`}
+                        onClick={() => updateSettings({ archimateColorStyle: 'archi_classic' })}
+                      >
+                        {t('settings.appearance.archiClassic')}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </>
             )}

@@ -687,6 +687,35 @@ textarea {
   background: rgba(255, 255, 255, 0.04);
 }
 
+.rail-version.has-update {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  font-weight: 700;
+  animation: nodusUpdatePulse 2.4s ease-in-out infinite;
+}
+
+@keyframes nodusUpdatePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(52, 211, 153, 0);
+  }
+}
+
+.update-notes-box {
+  max-height: 220px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #232938;
+  background: #080a0f;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.5;
+}
+
 .side-panel {
   position: relative;
   width: 242px;
@@ -2682,4 +2711,507 @@ body.is-resizing-panel {
 
 .md-table-wrap tr:last-child td {
   border-bottom: none;
+}
+
+/* ============================================================================
+   ArchiMate 3.2 Enterprise Studio
+   ============================================================================ */
+
+.mode-pill {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid #262f42;
+  background: rgba(255, 255, 255, 0.03);
+  color: #94a3b8;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  flex-shrink: 0;
+}
+
+.mode-pill:hover {
+  border-color: #475569;
+  color: #f1f5f9;
+}
+
+.mode-pill.archimate {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.studio-mode-card {
+  text-align: left;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #232938;
+  background: #0d1017;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.studio-mode-card:hover {
+  border-color: #334155;
+}
+
+.studio-mode-card.active {
+  border-color: var(--accent-cobalt);
+  background: rgba(var(--accent-rgb), 0.12);
+}
+
+.studio-mode-card.active-cyan {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.archi-palette-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.archi-palette-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #232938;
+  background: #0d1017;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.archi-palette-tab:hover {
+  color: #f1f5f9;
+  border-color: #334155;
+}
+
+.archi-palette-tab.active {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.archi-layer-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.archi-hint-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #232938;
+  background: rgba(13, 17, 25, 0.86);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.archi-hint-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.archi-tags-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #232938;
+}
+
+.archi-tags-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.archi-tag-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.magic-popover {
+  position: fixed;
+  z-index: 90;
+  width: 248px;
+  border-radius: 10px;
+  border: 1px solid #2e384d;
+  background: rgba(15, 19, 28, 0.96);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+  zoom: var(--ui-scale, 1);
+}
+
+.magic-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f1f5f9;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.magic-popover-sub {
+  padding: 0 10px 6px;
+  font-size: 11px;
+  color: #94a3b8;
+  border-bottom: 1px solid #232938;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.magic-popover-list {
+  padding: 5px;
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.insp-input {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #232938;
+  background: #0d1017;
+  color: #f1f5f9;
+  font-size: 11.5px;
+}
+
+.insp-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.archi-matrix-shell {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  background: #0b0d12;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  zoom: var(--ui-scale, 1);
+}
+
+.archi-matrix-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #232938;
+  background: #11141c;
+}
+
+.archi-matrix-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-title);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: #f1f5f9;
+  text-transform: uppercase;
+}
+
+.archi-matrix-count {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.archi-matrix-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.archi-matrix-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.archi-matrix-search {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #232938;
+  background: #0d1017;
+  color: #94a3b8;
+}
+
+.archi-matrix-search input {
+  width: 105px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f1f5f9;
+  font-size: 11.5px;
+}
+
+.archi-matrix-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.archi-matrix-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+}
+
+.archi-matrix-table {
+  border-collapse: separate;
+  border-spacing: 2px;
+  font-size: 11px;
+}
+
+.archi-matrix-corner {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  background: #11141c;
+  color: #64748b;
+  font-size: 10.5px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid #232938;
+  border-radius: 5px;
+  min-width: 210px;
+}
+
+.archi-matrix-colhdr {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: #11141c;
+  border: 1px solid #232938;
+  border-radius: 5px;
+  min-width: 58px;
+  max-width: 82px;
+  padding: 6px 4px;
+  cursor: pointer;
+  vertical-align: bottom;
+}
+
+.archi-matrix-colhdr:hover,
+.archi-matrix-rowhdr:hover {
+  border-color: #38bdf8;
+}
+
+.archi-matrix-colinner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.archi-matrix-colname {
+  color: #cbd5e1;
+  font-weight: 600;
+  font-size: 10px;
+  line-height: 1.2;
+  max-width: 74px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archi-matrix-rowhdr {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: #11141c;
+  border: 1px solid #232938;
+  border-radius: 5px;
+  padding: 5px 8px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 210px;
+}
+
+.archi-matrix-rowname {
+  color: #f1f5f9;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+
+.archi-matrix-concept {
+  margin-left: auto;
+  color: #64748b;
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.archi-matrix-cell {
+  min-width: 58px;
+  height: 30px;
+  border-radius: 5px;
+  border: 1px solid #1b2130;
+  background: #0f131b;
+  text-align: center;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.archi-matrix-cell:hover {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.archi-matrix-cell.diag {
+  background: #090b10;
+  color: #334155;
+  cursor: default;
+}
+
+.archi-matrix-cell.diag:hover {
+  border-color: #1b2130;
+  background: #090b10;
+}
+
+.archi-matrix-cell.filled {
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.3);
+}
+
+.archi-matrix-cell.active {
+  border-color: var(--accent-cobalt);
+  background: rgba(var(--accent-rgb), 0.18);
+}
+
+.archi-matrix-badges {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.archi-matrix-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #38bdf8;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.archi-matrix-more {
+  font-size: 9.5px;
+  color: #94a3b8;
+}
+
+.archi-matrix-plus {
+  opacity: 0;
+  color: #64748b;
+  display: inline-flex;
+}
+
+.archi-matrix-cell:hover .archi-matrix-plus {
+  opacity: 0.9;
+}
+
+.archi-matrix-drawer {
+  width: 280px;
+  flex-shrink: 0;
+  border-left: 1px solid #232938;
+  background: #11141c;
+  padding: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.archi-matrix-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.archi-matrix-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.archi-matrix-existing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.archi-matrix-rel-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #232938;
+  background: #0d1017;
+  color: #e2e8f0;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.archi-matrix-rel-row:hover {
+  border-color: #38bdf8;
+}
+
+.archi-matrix-add-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.empty-state {
+  font-size: 12px;
+  color: #64748b;
+  text-align: center;
+}
+
+.onboarding-card {
+  color: #f1f5f9;
 }

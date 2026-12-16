@@ -297,3 +297,82 @@ async fn mcp_batch_tools_builds_bpmn_atomically_and_reports_failing_index() {
         .find_element_by_name("ShouldRollback")
         .is_none());
 }
+
+#[tokio::test]
+async fn mcp_archimate_tools_validate_and_create_views_atomically() {
+    let proj = nodus_core::model::Project::new_archimate("Enterprise");
+    let engine = EngineState::shared(proj, None, false);
+
+    let valid_resp = handle_json_rpc(
+        &engine,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "get_valid_archimate_relations",
+                "arguments": {
+                    "source": "application_component",
+                    "target": "application_service"
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(valid_resp["result"]["isError"], false);
+    let txt = valid_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt.contains("realization"));
+
+    let batch_resp = handle_json_rpc(
+        &engine,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "batch_tools",
+                "arguments": {
+                    "calls": [
+                        {
+                            "name": "create_diagram",
+                            "arguments": { "name": "Target Landscape", "kind": "archimate_view", "viewpoint": "layered" }
+                        },
+                        {
+                            "name": "create_archimate_element",
+                            "arguments": { "name": "Core Banking", "concept": "application_component", "diagram": "Target Landscape" }
+                        },
+                        {
+                            "name": "create_archimate_element",
+                            "arguments": { "name": "Ledger API", "concept": "application_service", "diagram": "Target Landscape" }
+                        },
+                        {
+                            "name": "connect_archimate",
+                            "arguments": { "source": "Core Banking", "target": "Ledger API", "relation_kind": "realization", "diagram": "Target Landscape" }
+                        },
+                        {
+                            "name": "auto_layout",
+                            "arguments": { "diagram": "Target Landscape" }
+                        }
+                    ]
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch_resp["result"]["isError"], false);
+
+    let st = engine.read().await;
+    let diag = st
+        .bus
+        .project()
+        .find_diagram_by_name_or_slug("Target Landscape")
+        .unwrap();
+    assert_eq!(diag.nodes.len(), 2);
+    assert_eq!(diag.edges.len(), 1);
+    assert_eq!(
+        diag.viewpoint,
+        Some(nodus_core::archimate::ArchiViewpoint::Layered)
+    );
+}

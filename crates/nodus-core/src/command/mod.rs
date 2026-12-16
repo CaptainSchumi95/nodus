@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::archimate::{ArchiAccessType, ArchiViewpoint, ProjectMode};
 use crate::diagram::{
     estimate_node_size, layout, CameraState, Diagram, DiagramEdge, DiagramKind, DiagramNode,
     EdgeRouting, Point, PortSide, WalkthroughStep,
@@ -72,6 +73,14 @@ pub enum Command {
     RenameProject {
         name: String,
     },
+    SetProjectMode {
+        mode: ProjectMode,
+    },
+    SetDiagramViewpoint {
+        diagram_id: Uuid,
+        #[serde(default)]
+        viewpoint: Option<ArchiViewpoint>,
+    },
     UpdateProjectMetadata {
         #[serde(default)]
         name: Option<String>,
@@ -129,6 +138,8 @@ pub enum Command {
         documentation: Option<String>,
         #[serde(default)]
         element_kind: Option<ElementKind>,
+        #[serde(default)]
+        tags: Option<BTreeMap<String, String>>,
     },
     DeleteElement {
         element_id: Uuid,
@@ -167,6 +178,8 @@ pub enum Command {
         width: Option<f64>,
         height: Option<f64>,
         pinned: Option<bool>,
+        #[serde(default)]
+        parent_node_id: Option<Option<Uuid>>,
     },
     SetNodePinned {
         diagram_id: Uuid,
@@ -191,6 +204,12 @@ pub enum Command {
         order: Option<i32>,
         fragment_id: Option<Uuid>,
         operand_index: Option<usize>,
+        #[serde(default)]
+        access_type: Option<ArchiAccessType>,
+        #[serde(default)]
+        influence_strength: Option<String>,
+        #[serde(default)]
+        is_directed: Option<bool>,
     },
     UpdateRelation {
         relation_id: Uuid,
@@ -206,6 +225,12 @@ pub enum Command {
         guard: Option<String>,
         #[serde(default)]
         order: Option<i32>,
+        #[serde(default)]
+        access_type: Option<ArchiAccessType>,
+        #[serde(default)]
+        influence_strength: Option<String>,
+        #[serde(default)]
+        is_directed: Option<bool>,
     },
     UpdateDiagramEdge {
         diagram_id: Uuid,
@@ -640,6 +665,24 @@ fn apply_single(
             }
             project.name = name;
         }
+        Command::SetProjectMode { mode } => {
+            project.mode = mode;
+            if mode == ProjectMode::ArchiMate {
+                project.ensure_archimate_packages();
+            }
+            changed_diagram_ids.extend(project.diagrams.keys().copied());
+        }
+        Command::SetDiagramViewpoint {
+            diagram_id,
+            viewpoint,
+        } => {
+            let diag = project
+                .diagrams
+                .get_mut(&diagram_id)
+                .ok_or_else(|| NodusError::NotFound(format!("diagram {diagram_id}")))?;
+            diag.viewpoint = viewpoint;
+            changed_diagram_ids.push(diagram_id);
+        }
         Command::UpdateProjectMetadata {
             name,
             description,
@@ -790,6 +833,21 @@ fn apply_single(
             documentation,
         } => {
             let pkg_id = package_id
+                .or_else(|| {
+                    if project.mode == ProjectMode::ArchiMate {
+                        match &element_kind {
+                            ElementKind::ArchiMate { concept } => {
+                                Some(project.ensure_package(concept.layer().label()))
+                            }
+                            ElementKind::SketchSticky { .. } | ElementKind::SketchGroup => {
+                                Some(project.ensure_package("Other"))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
                 .or_else(|| project.default_package_id())
                 .unwrap_or_else(|| project.ensure_package("domain"));
             let mut el = Element::new(pkg_id, name, element_kind);
@@ -812,6 +870,7 @@ fn apply_single(
             stereotype,
             documentation,
             element_kind,
+            tags,
         } => {
             let el = project
                 .elements
@@ -834,12 +893,25 @@ fn apply_single(
             if let Some(k) = element_kind {
                 el.kind = k;
             }
+            if let Some(t) = tags {
+                el.tags = t;
+            }
             el.last_actor = actor;
             el.updated_at = Utc::now();
             let (w, h) = estimate_node_size(el);
+            let skip_auto_grow = matches!(
+                el.kind,
+                ElementKind::Pool
+                    | ElementKind::Swimlane
+                    | ElementKind::SystemBoundary
+                    | ElementKind::SketchGroup
+            ) || matches!(
+                el.kind,
+                ElementKind::ArchiMate { concept } if concept.is_container_like()
+            );
             for diag in project.diagrams.values_mut() {
                 for node in &mut diag.nodes {
-                    if node.element_id == element_id && !matches!(el.kind, ElementKind::Pool | ElementKind::Swimlane | ElementKind::SystemBoundary) {
+                    if node.element_id == element_id && !skip_auto_grow {
                         node.width = node.width.max(w);
                         node.height = node.height.max(h);
                     }
@@ -1022,6 +1094,7 @@ fn apply_single(
             width,
             height,
             pinned,
+            parent_node_id,
         } => {
             let diag = project
                 .diagrams
@@ -1042,6 +1115,11 @@ fn apply_single(
             }
             if let Some(p) = pinned {
                 node.pinned = p;
+            }
+            if let Some(parent_opt) = parent_node_id {
+                if parent_opt != Some(node_id) {
+                    node.parent_node_id = parent_opt;
+                }
             }
             changed_diagram_ids.push(diagram_id);
         }
@@ -1100,6 +1178,9 @@ fn apply_single(
             order,
             fragment_id,
             operand_index,
+            access_type,
+            influence_strength,
+            is_directed,
         } => {
             let mut rel = Relation::new(relation_kind, source_id, target_id);
             if let Some(rid) = id {
@@ -1110,6 +1191,9 @@ fn apply_single(
             rel.source_multiplicity = source_multiplicity;
             rel.target_multiplicity = target_multiplicity;
             rel.guard = guard;
+            rel.access_type = access_type;
+            rel.influence_strength = influence_strength.and_then(non_empty_opt);
+            rel.is_directed = is_directed.unwrap_or(false);
             rel.order = order.unwrap_or_else(|| {
                 if relation_kind.is_sequence_message() {
                     project
@@ -1160,6 +1244,9 @@ fn apply_single(
             target_multiplicity,
             guard,
             order,
+            access_type,
+            influence_strength,
+            is_directed,
         } => {
             let rel = project
                 .relations
@@ -1182,6 +1269,15 @@ fn apply_single(
             }
             if let Some(o) = order {
                 rel.order = o;
+            }
+            if let Some(at) = access_type {
+                rel.access_type = Some(at);
+            }
+            if let Some(inf) = influence_strength {
+                rel.influence_strength = non_empty_opt(inf);
+            }
+            if let Some(dir) = is_directed {
+                rel.is_directed = dir;
             }
             rel.last_actor = actor;
         }
@@ -1401,6 +1497,8 @@ fn diff_changed_diagrams(before: &Project, after: &Project) -> Vec<Uuid> {
 fn cmd_name(cmd: &Command) -> &'static str {
     match cmd {
         Command::RenameProject { .. } => "RenameProject",
+        Command::SetProjectMode { .. } => "SetProjectMode",
+        Command::SetDiagramViewpoint { .. } => "SetDiagramViewpoint",
         Command::UpdateProjectMetadata { .. } => "UpdateProjectMetadata",
         Command::CreatePackage { .. } => "CreatePackage",
         Command::RenamePackage { .. } => "RenamePackage",

@@ -1,4 +1,6 @@
 import type {
+  ArchimateColorStyle,
+  ArchiConcept,
   Attribute,
   BpmnTaskKind,
   Diagram,
@@ -8,9 +10,9 @@ import type {
   MemberDiff,
   Operation,
   Relation,
-  RelationKind,
   Visibility,
 } from '../types/nodus';
+import { ARCHI_CONCEPT_MAP, getArchiConceptColors } from './archimate';
 import { computeEdgePolyline, polylineMidpoint, traceRoundedPolyline } from './geometry';
 import { sf, THEME } from './theme';
 
@@ -60,6 +62,9 @@ export interface NodeVisualStyle {
   badgeColor?: string;
   memberDiffs?: MemberDiff[];
   lightMode?: boolean;
+  archimateColorStyle?: ArchimateColorStyle;
+  isContainerParent?: boolean;
+  dropHighlight?: boolean;
 }
 
 function fitTextWithEllipsis(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
@@ -366,6 +371,31 @@ export function computeAutoNodeSize(
     const tw = ctx.measureText(el.name.toUpperCase()).width;
     ctx.restore();
     return { width: Math.min(320, Math.max(216, Math.round(tw + 74))), height: 96 };
+  }
+  if (k.type === 'archimate') {
+    const meta = ARCHI_CONCEPT_MAP[k.data.concept];
+    if (k.data.concept === 'and_junction' || k.data.concept === 'or_junction') {
+      ctx.restore();
+      return { width: 22, height: 22 };
+    }
+    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+    const tw = ctx.measureText(el.name).width;
+    ctx.restore();
+    const [dw, dh] = meta.defaultSize;
+    return {
+      width: Math.max(dw, Math.min(320, Math.round(tw + 48))),
+      height: dh,
+    };
+  }
+  if (k.type === 'sketch_sticky') {
+    ctx.font = sf(`400 11.5px ${THEME.fontUi}`);
+    const lines = wrapTextLines(ctx, el.documentation || el.name, 200, 10);
+    ctx.restore();
+    return { width: 220, height: Math.max(96, 48 + lines.length * 16) };
+  }
+  if (k.type === 'sketch_group') {
+    ctx.restore();
+    return { width: 320, height: 210 };
   }
   ctx.restore();
   if (k.type === 'bpmn_event') {
@@ -1173,6 +1203,91 @@ export function drawNode(
       16,
       Math.max(1, Math.floor((h - 32) / 16)),
     );
+  } else if (kind.type === 'archimate') {
+    drawArchiMateNode(ctx, node, el, kind.data.concept, style, isSelected, light);
+  } else if (kind.type === 'sketch_sticky') {
+    const colorKey = kind.data.color ?? 'amber';
+    const stickyColors: Record<string, { bg: string; bgLight: string; accent: string }> = {
+      amber: { bg: '#262012', bgLight: '#FEF3C7', accent: THEME.amber },
+      cyan: { bg: '#102432', bgLight: '#CFFAFE', accent: THEME.cyan },
+      emerald: { bg: '#112620', bgLight: '#D1FAE5', accent: THEME.emerald },
+      violet: { bg: '#1F1833', bgLight: '#EDE9FE', accent: THEME.violet },
+      rose: { bg: '#2B151D', bgLight: '#FFE4E6', accent: THEME.coral },
+    };
+    const sc = stickyColors[colorKey] ?? stickyColors.amber!;
+    const fold = 15;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w - fold, y);
+    ctx.lineTo(x + w, y + fold);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    ctx.fillStyle = light ? sc.bgLight : sc.bg;
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 2 : 1.3;
+    ctx.strokeStyle = style.borderColor ?? sc.accent;
+    ctx.stroke();
+
+    // Dog-ear fold corner
+    ctx.beginPath();
+    ctx.moveTo(x + w - fold, y);
+    ctx.lineTo(x + w - fold, y + fold);
+    ctx.lineTo(x + w, y + fold);
+    ctx.closePath();
+    ctx.fillStyle = sc.accent;
+    ctx.globalAlpha = (style.opacity ?? 1) * 0.28;
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
+    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+    ctx.fillStyle = textPrim;
+    ctx.textAlign = 'left';
+    drawTruncatedText(ctx, el.name, x + 12, y + 23, Math.max(40, w - 32));
+    if (el.documentation.trim()) {
+      ctx.font = sf(`400 11.5px ${THEME.fontUi}`);
+      ctx.fillStyle = textSec;
+      const lines = wrapTextLines(ctx, el.documentation, Math.max(40, w - 24), Math.floor((h - 42) / 16));
+      lines.forEach((ln, idx) => ctx.fillText(ln, x + 12, y + 43 + idx * 16));
+    }
+  } else if (kind.type === 'sketch_group') {
+    const tabW = Math.min(220, Math.max(110, w * 0.36));
+    const tabH = 22;
+    ctx.beginPath();
+    ctx.roundRect(x, y, tabW, tabH, [5, 5, 0, 0]);
+    ctx.fillStyle = light ? 'rgba(241, 245, 249, 0.8)' : 'rgba(17, 22, 32, 0.82)';
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 1.8 : 1.2;
+    ctx.strokeStyle = style.dropHighlight ? THEME.cobalt : border;
+    ctx.setLineDash([5, 3]);
+    ctx.stroke();
+
+    drawRoundedRect(ctx, x, y + tabH, w, Math.max(24, h - tabH), 6);
+    ctx.fillStyle = light ? 'rgba(248, 250, 252, 0.55)' : 'rgba(15, 19, 28, 0.42)';
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
+    ctx.font = sf(`600 12px ${THEME.fontTitle}`);
+    ctx.fillStyle = textSec;
+    ctx.textAlign = 'left';
+    drawTruncatedText(ctx, el.name.toUpperCase(), x + 10, y + 15, tabW - 18);
+  }
+
+  if (style.dropHighlight) {
+    ctx.save();
+    drawRoundedRect(ctx, x - 4, y - 4, w + 8, h + 8, 10);
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = THEME.cyan;
+    ctx.stroke();
+    ctx.restore();
   }
 
   // Attribution / Git Diff Badge above card
@@ -1190,6 +1305,312 @@ export function drawNode(
     ctx.fillText(style.badgeText, bx + 8, by + 14);
   }
 
+  ctx.restore();
+}
+
+function drawArchiMateNode(
+  ctx: CanvasRenderingContext2D,
+  node: DiagramNode,
+  el: Element,
+  concept: ArchiConcept,
+  style: NodeVisualStyle,
+  isSelected: boolean,
+  light: boolean,
+): void {
+  const { x, y, width: w, height: h } = node;
+  const effectiveStyle: ArchimateColorStyle = light
+    ? 'archi_classic'
+    : (style.archimateColorStyle ?? 'nodus_dark');
+  const pal = getArchiConceptColors(concept, effectiveStyle);
+  const meta = ARCHI_CONCEPT_MAP[concept];
+
+  if (concept === 'and_junction' || concept === 'or_junction') {
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.5;
+    const r = Math.max(8, Math.min(w, h) * 0.44);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle =
+      concept === 'and_junction'
+        ? pal.isClassic
+          ? '#0F172A'
+          : '#E2E8F0'
+        : pal.isClassic
+          ? '#FFFFFF'
+          : '#0B0D12';
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 2.2 : 1.8;
+    ctx.strokeStyle = style.borderColor ?? (isSelected ? THEME.cobalt : pal.isClassic ? '#0F172A' : '#E2E8F0');
+    ctx.stroke();
+    return;
+  }
+
+  const strokeColor = style.dropHighlight
+    ? THEME.cyan
+    : style.borderColor ?? (isSelected ? THEME.cobalt : pal.border);
+  const lineW = isSelected || style.borderColor || style.dropHighlight ? 2 : 1.25;
+  const isContainerHeader =
+    Boolean(style.isContainerParent) ||
+    Boolean(meta.containerLike && (w >= 230 || h >= 120));
+
+  const fillBg = (): string | CanvasGradient => {
+    if (pal.isClassic) return pal.fillTop;
+    const g = ctx.createLinearGradient(x, y, x, y + h);
+    g.addColorStop(0, pal.fillTop);
+    g.addColorStop(1, pal.fillBot);
+    return g;
+  };
+
+  if (concept === 'grouping' || concept === 'location') {
+    const tabW = Math.min(220, Math.max(115, w * 0.42));
+    const tabH = 22;
+    ctx.beginPath();
+    ctx.roundRect(x, y, tabW, tabH, [4, 4, 0, 0]);
+    ctx.fillStyle = fillBg();
+    ctx.globalAlpha = (style.opacity ?? 1) * (pal.isClassic ? 0.92 : 0.78);
+    ctx.fill();
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    if (concept === 'grouping' || style.dashed) ctx.setLineDash([5, 3]);
+    ctx.stroke();
+
+    drawRoundedRect(ctx, x, y + tabH, w, Math.max(24, h - tabH), 4);
+    ctx.globalAlpha = (style.opacity ?? 1) * (isContainerHeader ? (pal.isClassic ? 0.65 : 0.42) : 0.9);
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
+    ctx.font = sf(`600 12.5px ${THEME.fontTitle}`);
+    ctx.fillStyle = pal.textPrimary;
+    ctx.textAlign = 'left';
+    drawTruncatedText(ctx, el.name, x + 10, y + 15, tabW - 26);
+    drawArchiConceptGlyph(ctx, concept, x + w - 20, y + 30, pal.accent, pal.isClassic);
+    return;
+  }
+
+  // Geometric contour by aspect
+  if (style.dashed) ctx.setLineDash([6, 4]);
+  if (meta.aspect === 'motivation') {
+    const c = 9;
+    ctx.beginPath();
+    ctx.moveTo(x + c, y);
+    ctx.lineTo(x + w - c, y);
+    ctx.lineTo(x + w, y + c);
+    ctx.lineTo(x + w, y + h - c);
+    ctx.lineTo(x + w - c, y + h);
+    ctx.lineTo(x + c, y + h);
+    ctx.lineTo(x, y + h - c);
+    ctx.lineTo(x, y + c);
+    ctx.closePath();
+    ctx.fillStyle = fillBg();
+    ctx.fill();
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+  } else if (concept === 'node' || concept === 'device') {
+    // 3D depth box (top + right bevel like Archi)
+    const d = 6;
+    ctx.beginPath();
+    ctx.moveTo(x, y + d);
+    ctx.lineTo(x + d, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h - d);
+    ctx.lineTo(x + w - d, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    ctx.fillStyle = fillBg();
+    ctx.globalAlpha = (style.opacity ?? 1) * (isContainerHeader && !pal.isClassic ? 0.72 : 1);
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x, y + d);
+    ctx.lineTo(x + w - d, y + d);
+    ctx.lineTo(x + w, y);
+    ctx.moveTo(x + w - d, y + d);
+    ctx.lineTo(x + w - d, y + h);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+  } else {
+    const r =
+      concept === 'business_service' ||
+      concept === 'application_service' ||
+      concept === 'technology_service'
+        ? Math.min(20, h * 0.34)
+        : meta.aspect === 'behavior' || meta.aspect === 'strategy'
+          ? 10
+          : 4;
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.fillStyle = fillBg();
+    ctx.globalAlpha = (style.opacity ?? 1) * (isContainerHeader && !pal.isClassic ? 0.72 : 1);
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Accent bar on Dark Studio cards (or Product header band)
+  if (!pal.isClassic && meta.aspect !== 'motivation') {
+    const barX = concept === 'node' || concept === 'device' ? x + 1 : x + 4;
+    const barY = concept === 'node' || concept === 'device' ? y + 6 : y + 0.5;
+    const barW = Math.max(20, w - (concept === 'node' || concept === 'device' ? 7 : 8));
+    drawRoundedRect(ctx, barX, barY, barW, 3, 1.5);
+    ctx.fillStyle = pal.accent;
+    ctx.fill();
+  }
+
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.shadowColor = 'transparent';
+
+  drawArchiConceptGlyph(
+    ctx,
+    concept,
+    x + w - (concept === 'node' || concept === 'device' ? 24 : 18),
+    y + (concept === 'node' || concept === 'device' ? 16 : 12),
+    pal.accent,
+    pal.isClassic,
+  );
+
+  const stereoText = `<<${el.stereotype?.trim() || meta.labelEn}>>`;
+  if (isContainerHeader) {
+    ctx.font = sf(`500 10px ${THEME.fontUi}`);
+    ctx.fillStyle = pal.badgeText;
+    ctx.textAlign = 'left';
+    drawTruncatedText(ctx, stereoText, x + 12, y + 20, Math.max(40, w - 44));
+    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+    ctx.fillStyle = pal.textPrimary;
+    drawTruncatedText(ctx, el.name, x + 12, y + 36, Math.max(40, w - 44));
+  } else {
+    const cy = y + h * 0.5;
+    ctx.font = sf(`500 10px ${THEME.fontUi}`);
+    ctx.fillStyle = pal.badgeText;
+    ctx.textAlign = 'center';
+    drawTruncatedText(ctx, stereoText, x + w * 0.5, cy - 8, Math.max(40, w - 34));
+
+    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+    ctx.fillStyle = pal.textPrimary;
+    drawWrappedText(
+      ctx,
+      el.name,
+      x + w * 0.5,
+      cy + 10,
+      Math.max(44, w - 26),
+      15.5,
+      Math.max(1, Math.min(3, Math.floor((h - 24) / 16))),
+    );
+  }
+}
+
+function drawArchiConceptGlyph(
+  ctx: CanvasRenderingContext2D,
+  concept: ArchiConcept,
+  gx: number,
+  gy: number,
+  accent: string,
+  classic: boolean,
+): void {
+  ctx.save();
+  ctx.strokeStyle = classic ? '#475569' : accent;
+  ctx.fillStyle = classic ? '#475569' : accent;
+  ctx.lineWidth = 1.15;
+
+  if (concept === 'business_actor' || concept === 'stakeholder') {
+    ctx.beginPath();
+    ctx.arc(gx, gy - 2, 2.3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(gx, gy + 0.5);
+    ctx.lineTo(gx, gy + 5.5);
+    ctx.moveTo(gx - 3, gy + 2.2);
+    ctx.lineTo(gx + 3, gy + 2.2);
+    ctx.moveTo(gx, gy + 5.5);
+    ctx.lineTo(gx - 2.5, gy + 8.5);
+    ctx.moveTo(gx, gy + 5.5);
+    ctx.lineTo(gx + 2.5, gy + 8.5);
+    ctx.stroke();
+  } else if (concept === 'application_component') {
+    ctx.strokeRect(gx - 4, gy - 2, 9, 10);
+    ctx.fillRect(gx - 6, gy, 3.5, 2.2);
+    ctx.fillRect(gx - 6, gy + 4, 3.5, 2.2);
+  } else if (
+    concept === 'business_service' ||
+    concept === 'application_service' ||
+    concept === 'technology_service'
+  ) {
+    ctx.beginPath();
+    ctx.roundRect(gx - 6, gy - 1, 11, 6, 3);
+    ctx.stroke();
+  } else if (
+    concept === 'business_process' ||
+    concept === 'application_process' ||
+    concept === 'technology_process' ||
+    concept === 'value_stream'
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(gx - 6, gy + 1);
+    ctx.lineTo(gx + 1, gy + 1);
+    ctx.lineTo(gx + 1, gy - 1.5);
+    ctx.lineTo(gx + 5, gy + 2);
+    ctx.lineTo(gx + 1, gy + 5.5);
+    ctx.lineTo(gx + 1, gy + 3);
+    ctx.lineTo(gx - 6, gy + 3);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (
+    concept === 'business_event' ||
+    concept === 'application_event' ||
+    concept === 'technology_event' ||
+    concept === 'implementation_event'
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(gx - 6, gy - 1);
+    ctx.lineTo(gx + 1, gy - 1);
+    ctx.arc(gx + 1, gy + 2, 3, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(gx - 6, gy + 5);
+    ctx.lineTo(gx - 4, gy + 2);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (concept === 'goal' || concept === 'outcome') {
+    ctx.beginPath();
+    ctx.arc(gx, gy + 2, 4.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx, gy + 2, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (
+    concept === 'business_interface' ||
+    concept === 'application_interface' ||
+    concept === 'technology_interface'
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(gx - 6, gy + 2);
+    ctx.lineTo(gx - 2, gy + 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx + 1.5, gy + 2, 3.2, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (concept === 'data_object' || concept === 'business_object' || concept === 'artifact') {
+    ctx.strokeRect(gx - 5, gy - 2, 9, 10);
+    ctx.beginPath();
+    ctx.moveTo(gx - 5, gy + 0.5);
+    ctx.lineTo(gx + 4, gy + 0.5);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.arc(gx, gy + 2, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -1242,6 +1663,7 @@ export function drawEdge(
   ctx.strokeStyle = stroke;
   ctx.lineWidth = isSelected || colorOverride ? 2.1 : 1.5;
 
+  const dotted = rel.kind === 'archi_access';
   const dashed =
     rel.kind === 'realization' ||
     rel.kind === 'dependency' ||
@@ -1251,23 +1673,56 @@ export function drawEdge(
     rel.kind === 'return_message' ||
     rel.kind === 'message_flow' ||
     rel.kind === 'data_association' ||
-    rel.kind === 'ep_achieve';
+    rel.kind === 'ep_achieve' ||
+    rel.kind === 'archi_realization' ||
+    rel.kind === 'archi_flow' ||
+    rel.kind === 'archi_influence';
 
-  if (dashed) ctx.setLineDash([5, 4]);
+  if (dotted) ctx.setLineDash([2, 3]);
+  else if (dashed) ctx.setLineDash([5, 4]);
   traceRoundedPolyline(ctx, pts, 6);
   ctx.stroke();
   ctx.setLineDash([]);
 
   const prev = pts[pts.length - 2]!;
   const tip = pts[pts.length - 1]!;
-  drawArrowhead(ctx, prev, tip, rel.kind, stroke, light ? '#FFFFFF' : THEME.bg);
+  const bgFill = light ? '#FFFFFF' : THEME.bg;
+  drawArrowhead(ctx, prev, tip, rel, stroke, bgFill);
 
-  if (rel.kind === 'aggregation' || rel.kind === 'composition') {
-    drawDiamond(ctx, pts[0]!, pts[1]!, rel.kind === 'composition', stroke, light ? '#FFFFFF' : THEME.bg);
+  if (
+    rel.kind === 'aggregation' ||
+    rel.kind === 'composition' ||
+    rel.kind === 'archi_aggregation' ||
+    rel.kind === 'archi_composition'
+  ) {
+    drawDiamond(
+      ctx,
+      pts[0]!,
+      pts[1]!,
+      rel.kind === 'composition' || rel.kind === 'archi_composition',
+      stroke,
+      bgFill,
+    );
+  } else if (rel.kind === 'archi_assignment' && pts.length >= 2) {
+    ctx.beginPath();
+    ctx.arc(pts[0]!.x, pts[0]!.y, 3.6, 0, Math.PI * 2);
+    ctx.fillStyle = stroke;
+    ctx.fill();
+  } else if (
+    rel.kind === 'archi_access' &&
+    (rel.access_type === 'read' || rel.access_type === 'read_write') &&
+    pts.length >= 2
+  ) {
+    drawOpenArrow(ctx, pts[1]!, pts[0]!, stroke);
   }
 
   // Label pill
-  const label = rel.label ?? rel.guard;
+  const influenceTag =
+    rel.kind === 'archi_influence' && rel.influence_strength?.trim()
+      ? rel.influence_strength.trim()
+      : '';
+  const rawLbl = rel.label ?? rel.guard ?? '';
+  const label = influenceTag && rawLbl ? `${rawLbl} (${influenceTag})` : rawLbl || influenceTag;
   if (label && label.trim().length > 0) {
     const mid = polylineMidpoint(pts);
     ctx.font = sf(`500 11px ${THEME.fontUi}`);
@@ -1301,15 +1756,53 @@ export function drawEdge(
   ctx.restore();
 }
 
+function drawOpenArrow(
+  ctx: CanvasRenderingContext2D,
+  from: { x: number; y: number },
+  tip: { x: number; y: number },
+  stroke: string,
+): void {
+  const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
+  const len = 9;
+  const spread = 0.45;
+  ctx.beginPath();
+  ctx.moveTo(tip.x - len * Math.cos(angle - spread), tip.y - len * Math.sin(angle - spread));
+  ctx.lineTo(tip.x, tip.y);
+  ctx.lineTo(tip.x - len * Math.cos(angle + spread), tip.y - len * Math.sin(angle + spread));
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+}
+
 function drawArrowhead(
   ctx: CanvasRenderingContext2D,
   from: { x: number; y: number },
   tip: { x: number; y: number },
-  kind: RelationKind,
+  rel: Relation,
   stroke: string,
   bgFill: string,
 ): void {
-  if (kind === 'association' || kind === 'aggregation' || kind === 'composition' || kind === 'note_link') {
+  const kind = rel.kind;
+  if (
+    kind === 'association' ||
+    kind === 'aggregation' ||
+    kind === 'composition' ||
+    kind === 'note_link' ||
+    kind === 'archi_aggregation' ||
+    kind === 'archi_composition'
+  ) {
+    return;
+  }
+  if (kind === 'archi_association') {
+    if (rel.is_directed) {
+      drawOpenArrow(ctx, from, tip, stroke);
+    }
+    return;
+  }
+  if (kind === 'archi_access') {
+    if (!rel.access_type || rel.access_type === 'write' || rel.access_type === 'read_write') {
+      drawOpenArrow(ctx, from, tip, stroke);
+    }
     return;
   }
   const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
@@ -1321,7 +1814,12 @@ function drawArrowhead(
   const p2y = tip.y - len * Math.sin(angle + spread);
 
   ctx.beginPath();
-  if (kind === 'generalization' || kind === 'realization') {
+  if (
+    kind === 'generalization' ||
+    kind === 'realization' ||
+    kind === 'archi_realization' ||
+    kind === 'archi_specialization'
+  ) {
     ctx.moveTo(tip.x, tip.y);
     ctx.lineTo(p1x, p1y);
     ctx.lineTo(p2x, p2y);
@@ -1337,7 +1835,9 @@ function drawArrowhead(
     kind === 'ep_input' ||
     kind === 'ep_output' ||
     kind === 'ep_control' ||
-    kind === 'ep_supply'
+    kind === 'ep_supply' ||
+    kind === 'archi_triggering' ||
+    kind === 'archi_flow'
   ) {
     ctx.moveTo(tip.x, tip.y);
     ctx.lineTo(p1x, p1y);
@@ -1346,12 +1846,7 @@ function drawArrowhead(
     ctx.fillStyle = stroke;
     ctx.fill();
   } else {
-    ctx.moveTo(p1x, p1y);
-    ctx.lineTo(tip.x, tip.y);
-    ctx.lineTo(p2x, p2y);
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
+    drawOpenArrow(ctx, from, tip, stroke);
   }
 }
 

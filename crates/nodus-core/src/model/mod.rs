@@ -6,6 +6,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::archimate::{
+    ArchiAccessType, ArchiConcept, ArchiLayer, ArchiRelationKind, ProjectMode,
+};
 use crate::command::ActorTag;
 use crate::diagram::{Diagram, DiagramKind};
 use crate::{NodusError, Result};
@@ -16,6 +19,8 @@ pub struct Project {
     pub id: Uuid,
     pub name: String,
     pub version: String,
+    #[serde(default)]
+    pub mode: ProjectMode,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -48,12 +53,61 @@ impl Project {
             id,
             name: name.into(),
             version: "0.1.0".to_string(),
+            mode: ProjectMode::Modeling,
             description: String::new(),
             packages,
             elements: BTreeMap::new(),
             relations: BTreeMap::new(),
             diagrams: BTreeMap::new(),
             default_diagram_id: None,
+        }
+    }
+
+    pub fn new_archimate(name: impl Into<String>) -> Self {
+        let id = Uuid::new_v4();
+        let mut packages = BTreeMap::new();
+        for layer in ArchiLayer::ALL {
+            let pid = Uuid::new_v4();
+            packages.insert(
+                pid,
+                Package {
+                    id: pid,
+                    name: layer.label().to_string(),
+                    parent_id: None,
+                    file_slug: layer.folder_slug().to_string(),
+                },
+            );
+        }
+        Self {
+            id,
+            name: name.into(),
+            version: "0.1.0".to_string(),
+            mode: ProjectMode::ArchiMate,
+            description: String::new(),
+            packages,
+            elements: BTreeMap::new(),
+            relations: BTreeMap::new(),
+            diagrams: BTreeMap::new(),
+            default_diagram_id: None,
+        }
+    }
+
+    pub fn ensure_archimate_packages(&mut self) {
+        for layer in ArchiLayer::ALL {
+            if self.find_package_by_name(layer.folder_slug()).is_none()
+                && self.find_package_by_name(layer.label()).is_none()
+            {
+                let pid = Uuid::new_v4();
+                self.packages.insert(
+                    pid,
+                    Package {
+                        id: pid,
+                        name: layer.label().to_string(),
+                        parent_id: None,
+                        file_slug: layer.folder_slug().to_string(),
+                    },
+                );
+            }
         }
     }
 
@@ -499,6 +553,15 @@ pub enum ElementKind {
         #[serde(default)]
         metric: Option<String>,
     },
+    #[serde(rename = "archimate")]
+    ArchiMate {
+        concept: ArchiConcept,
+    },
+    SketchSticky {
+        #[serde(default)]
+        color: Option<String>,
+    },
+    SketchGroup,
 }
 
 impl ElementKind {
@@ -524,6 +587,9 @@ impl ElementKind {
             ElementKind::EpProcess { .. } => "EP Process",
             ElementKind::EpResource { .. } => "EP Resource",
             ElementKind::EpGoal { .. } => "EP Goal",
+            ElementKind::ArchiMate { concept } => concept.label(),
+            ElementKind::SketchSticky { .. } => "Sticky Note",
+            ElementKind::SketchGroup => "Sketch Group",
         }
     }
 
@@ -620,6 +686,18 @@ pub enum RelationKind {
     EpControl,
     EpAchieve,
     EpSupply,
+    // ArchiMate 3.2
+    ArchiComposition,
+    ArchiAggregation,
+    ArchiAssignment,
+    ArchiRealization,
+    ArchiServing,
+    ArchiAccess,
+    ArchiInfluence,
+    ArchiAssociation,
+    ArchiTriggering,
+    ArchiFlow,
+    ArchiSpecialization,
 }
 
 impl RelationKind {
@@ -648,6 +726,19 @@ impl RelationKind {
             RelationKind::EpControl => "EP Control",
             RelationKind::EpAchieve => "EP Achieve",
             RelationKind::EpSupply => "EP Supply",
+            RelationKind::ArchiComposition
+            | RelationKind::ArchiAggregation
+            | RelationKind::ArchiAssignment
+            | RelationKind::ArchiRealization
+            | RelationKind::ArchiServing
+            | RelationKind::ArchiAccess
+            | RelationKind::ArchiInfluence
+            | RelationKind::ArchiAssociation
+            | RelationKind::ArchiTriggering
+            | RelationKind::ArchiFlow
+            | RelationKind::ArchiSpecialization => ArchiRelationKind::from_relation_kind(self)
+                .map(|r| r.label())
+                .unwrap_or("ArchiMate Relation"),
         }
     }
 
@@ -686,6 +777,12 @@ pub struct Relation {
     #[serde(default)]
     pub operand_index: Option<usize>,
     #[serde(default)]
+    pub access_type: Option<ArchiAccessType>,
+    #[serde(default)]
+    pub influence_strength: Option<String>,
+    #[serde(default)]
+    pub is_directed: bool,
+    #[serde(default)]
     pub last_actor: ActorTag,
 }
 
@@ -704,6 +801,9 @@ impl Relation {
             order: 0,
             fragment_id: None,
             operand_index: None,
+            access_type: None,
+            influence_strength: None,
+            is_directed: false,
             last_actor: ActorTag::Human,
         }
     }

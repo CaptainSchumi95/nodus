@@ -21,6 +21,9 @@ pub fn auto_layout(project: &mut Project, diagram_id: Uuid, keep_pinned: bool) -
         DiagramKind::Sequence => layout_sequence_diagram(project, diagram_id, keep_pinned),
         DiagramKind::Bpmn => layout_bpmn_diagram(project, diagram_id, keep_pinned),
         DiagramKind::ErikssonPenker => layout_ep_diagram(project, diagram_id, keep_pinned),
+        DiagramKind::ArchiMateView | DiagramKind::ArchiMateSketch => {
+            layout_archimate_view(project, diagram_id, keep_pinned)
+        }
     }
 }
 
@@ -195,6 +198,54 @@ fn layout_use_case_diagram(
             .unwrap_or((210.0, 90.0));
         positions.insert(nid, (90.0, uc_y, w, h));
         uc_y += h + 24.0;
+    }
+
+    apply_positions(project, diagram_id, &positions, keep_pinned)
+}
+
+fn layout_archimate_view(
+    project: &mut Project,
+    diagram_id: Uuid,
+    keep_pinned: bool,
+) -> Result<usize> {
+    let diag = project
+        .diagrams
+        .get(&diagram_id)
+        .ok_or_else(|| NodusError::NotFound(format!("diagram {diagram_id}")))?
+        .clone();
+
+    let node_ids_set: BTreeSet<Uuid> = diag.nodes.iter().map(|n| n.id).collect();
+    let mut rows: BTreeMap<usize, Vec<(Uuid, f64, f64)>> = BTreeMap::new();
+
+    for node in &diag.nodes {
+        // Keep nested children relative to their parent container; only auto-arrange top-level nodes.
+        if let Some(pid) = node.parent_node_id {
+            if node_ids_set.contains(&pid) {
+                continue;
+            }
+        }
+        let el = project.elements.get(&node.element_id);
+        let layer_idx = match el.map(|e| &e.kind) {
+            Some(ElementKind::ArchiMate { concept }) => concept.layer().order(),
+            _ => 8,
+        };
+        let (dw, dh) = el.map(estimate_node_size).unwrap_or((164.0, 62.0));
+        let w = node.width.max(dw);
+        let h = node.height.max(dh);
+        rows.entry(layer_idx).or_default().push((node.element_id, w, h));
+    }
+
+    let mut positions: BTreeMap<Uuid, (f64, f64, f64, f64)> = BTreeMap::new();
+    let mut y_cursor = 80.0;
+    for elems in rows.values() {
+        let mut x_cursor = 80.0;
+        let mut max_h = 64.0_f64;
+        for &(eid, w, h) in elems {
+            positions.insert(eid, (x_cursor, y_cursor, w, h));
+            x_cursor += w + 64.0;
+            max_h = max_h.max(h);
+        }
+        y_cursor += max_h + 72.0;
     }
 
     apply_positions(project, diagram_id, &positions, keep_pinned)

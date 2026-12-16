@@ -18,6 +18,7 @@ import {
   MousePointer2,
   Redo2,
   Shapes,
+  Sparkles,
   Square,
   StickyNote,
   Undo2,
@@ -25,6 +26,12 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import {
+  ARCHI_CONCEPTS,
+  ARCHI_LAYERS,
+  ARCHI_LAYER_MAP,
+  allowsConceptInViewpoint,
+} from '../canvas/archimate';
 import { useI18n } from '../i18n';
 import {
   getLocalizedDockTools,
@@ -34,6 +41,8 @@ import {
 } from '../i18n/palette';
 import type {
   ActiveTool,
+  ArchiLayer,
+  ArchiViewpoint,
   DiagramKind,
   GitCommitInfo,
   RelationKind,
@@ -44,6 +53,7 @@ import { RelationGlyph } from './RelationGlyph';
 
 interface FloatingDockProps {
   diagramKind: DiagramKind;
+  diagramViewpoint?: ArchiViewpoint | null;
   viewMode: ViewMode;
   zenMode: boolean;
   activeTool: ActiveTool;
@@ -73,6 +83,7 @@ interface FloatingDockProps {
 
 export const FloatingDock: React.FC<FloatingDockProps> = ({
   diagramKind,
+  diagramViewpoint,
   viewMode,
   zenMode,
   activeTool,
@@ -102,6 +113,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   const { locale, t } = useI18n();
   const [linksOpen, setLinksOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [archiLayerTab, setArchiLayerTab] = useState<ArchiLayer>('business');
 
   useEffect(() => {
     setLinksOpen(false);
@@ -188,6 +200,10 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         </div>
       </div>
     );
+  }
+
+  if (viewMode === 'archi_matrix') {
+    return null;
   }
 
   if (viewMode === 'git_diff') {
@@ -298,32 +314,49 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                 </button>
               </div>
 
-              {paletteSections.map((sec) => (
-                <div key={sec.title}>
-                  <div className="section-label">{sec.title}</div>
+              {diagramKind === 'archimate_view' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div className="archi-palette-tabs">
+                    {ARCHI_LAYERS.map((l) => (
+                      <button
+                        key={l.layer}
+                        type="button"
+                        className={`archi-palette-tab ${archiLayerTab === l.layer ? 'active' : ''}`}
+                        onClick={() => setArchiLayerTab(l.layer)}
+                        style={
+                          archiLayerTab === l.layer
+                            ? { borderColor: l.accent, color: l.accent }
+                            : undefined
+                        }
+                      >
+                        <span className="archi-layer-dot" style={{ background: l.accent }} />
+                        <span>{locale === 'sk' ? l.labelSk : l.labelEn}</span>
+                      </button>
+                    ))}
+                  </div>
                   <div className="palette-grid">
-                    {sec.items.map((item) => {
-                      const isAct =
-                        item.tool === 'connect'
-                          ? activeTool === 'connect' && connectRelationKind === item.relationKind
-                          : activeTool === item.tool;
+                    {ARCHI_CONCEPTS.filter((c) => c.layer === archiLayerTab).map((c) => {
+                      const tool: ActiveTool = `create_archi_${c.concept}`;
+                      const isAct = activeTool === tool;
+                      const allowed = allowsConceptInViewpoint(diagramViewpoint, c.concept);
+                      const accent = ARCHI_LAYER_MAP[c.layer].accent;
                       return (
                         <button
-                          key={`${item.tool}-${item.relationKind ?? ''}`}
+                          key={c.concept}
                           type="button"
                           className={`palette-item ${isAct ? 'active' : ''}`}
+                          style={{ opacity: allowed ? 1 : 0.44 }}
+                          title={locale === 'sk' ? c.hintSk : c.hintEn}
                           onClick={() => {
-                            onSelectTool(item.tool, item.relationKind);
+                            onSelectTool(tool);
                             setPaletteOpen(false);
                           }}
                         >
-                          {item.relationKind ? (
-                            <RelationGlyph kind={item.relationKind} color={isAct ? 'var(--accent-cobalt)' : '#94A3B8'} />
-                          ) : (
-                            renderToolIcon(item.tool, item.accent)
-                          )}
+                          <span className="archi-layer-dot" style={{ background: accent, width: 9, height: 9 }} />
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>{item.label}</div>
+                            <div style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>
+                              {locale === 'sk' ? c.labelSk : c.labelEn}
+                            </div>
                             <div
                               style={{
                                 fontSize: 10.5,
@@ -332,9 +365,8 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                                 textOverflow: 'ellipsis',
                                 whiteSpace: 'nowrap',
                               }}
-                              title={item.description}
                             >
-                              {item.description}
+                              {locale === 'sk' ? c.hintSk : c.hintEn}
                             </div>
                           </div>
                         </button>
@@ -342,7 +374,53 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                     })}
                   </div>
                 </div>
-              ))}
+              ) : (
+                paletteSections.map((sec) => (
+                  <div key={sec.title}>
+                    <div className="section-label">{sec.title}</div>
+                    <div className="palette-grid">
+                      {sec.items.map((item) => {
+                        const isAct =
+                          item.tool === 'connect'
+                            ? activeTool === 'connect' && connectRelationKind === item.relationKind
+                            : activeTool === item.tool;
+                        return (
+                          <button
+                            key={`${item.tool}-${item.relationKind ?? ''}`}
+                            type="button"
+                            className={`palette-item ${isAct ? 'active' : ''}`}
+                            onClick={() => {
+                              onSelectTool(item.tool, item.relationKind);
+                              setPaletteOpen(false);
+                            }}
+                          >
+                            {item.relationKind ? (
+                              <RelationGlyph kind={item.relationKind} color={isAct ? 'var(--accent-cobalt)' : '#94A3B8'} />
+                            ) : (
+                              renderToolIcon(item.tool, item.accent)
+                            )}
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>{item.label}</div>
+                              <div
+                                style={{
+                                  fontSize: 10.5,
+                                  color: '#64748B',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={item.description}
+                              >
+                                {item.description}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           )}
         </div>
@@ -436,6 +514,15 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
 };
 
 function renderToolIcon(tool: ActiveTool, color: string): React.ReactNode {
+  if (tool === 'magic_connect') {
+    return <Sparkles size={14} color={color} />;
+  }
+  if (tool === 'create_sketch_sticky') {
+    return <StickyNote size={14} color={color} />;
+  }
+  if (tool === 'create_sketch_group') {
+    return <Folder size={14} color={color} />;
+  }
   switch (tool) {
     case 'create_package_node':
     case 'create_bpmn_pool':

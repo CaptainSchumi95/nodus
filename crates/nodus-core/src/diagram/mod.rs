@@ -5,6 +5,7 @@ pub use layout::auto_layout;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::archimate::ArchiViewpoint;
 use crate::model::{Element, ElementKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -16,6 +17,10 @@ pub enum DiagramKind {
     Sequence,
     Bpmn,
     ErikssonPenker,
+    #[serde(rename = "archimate_view")]
+    ArchiMateView,
+    #[serde(rename = "archimate_sketch")]
+    ArchiMateSketch,
 }
 
 impl DiagramKind {
@@ -26,11 +31,16 @@ impl DiagramKind {
             DiagramKind::Sequence => "UML Sequence",
             DiagramKind::Bpmn => "BPMN 2.0",
             DiagramKind::ErikssonPenker => "Eriksson-Penker",
+            DiagramKind::ArchiMateView => "ArchiMate View",
+            DiagramKind::ArchiMateSketch => "ArchiMate Sketch",
         }
     }
 
     pub fn supports_dsl(self) -> bool {
-        matches!(self, DiagramKind::Class | DiagramKind::Sequence)
+        matches!(
+            self,
+            DiagramKind::Class | DiagramKind::Sequence | DiagramKind::ArchiMateView
+        )
     }
 }
 
@@ -166,6 +176,8 @@ pub struct Diagram {
     pub kind: DiagramKind,
     pub file_slug: String,
     #[serde(default)]
+    pub viewpoint: Option<ArchiViewpoint>,
+    #[serde(default)]
     pub nodes: Vec<DiagramNode>,
     #[serde(default)]
     pub edges: Vec<DiagramEdge>,
@@ -182,6 +194,7 @@ impl Diagram {
             name: name.into(),
             kind,
             file_slug: file_slug.into(),
+            viewpoint: None,
             nodes: Vec::new(),
             edges: Vec::new(),
             camera: CameraState::default(),
@@ -310,6 +323,25 @@ pub fn estimate_node_size(element: &Element) -> (f64, f64) {
         ElementKind::EpProcess { .. } => (290.0, 108.0),
         ElementKind::EpResource { .. } => (206.0, 76.0),
         ElementKind::EpGoal { .. } => (214.0, 90.0),
+        ElementKind::ArchiMate { concept } => {
+            let (dw, dh) = concept.default_size();
+            if matches!(
+                concept,
+                crate::archimate::ArchiConcept::AndJunction
+                    | crate::archimate::ArchiConcept::OrJunction
+                    | crate::archimate::ArchiConcept::Grouping
+                    | crate::archimate::ArchiConcept::Location
+            ) {
+                (dw, dh)
+            } else {
+                let chars = element.name.chars().count();
+                let w = ((chars as f64) * 7.6 + 58.0).clamp(dw, 238.0);
+                let h = if chars > 30 { dh + 16.0 } else { dh };
+                (w, h)
+            }
+        }
+        ElementKind::SketchSticky { .. } => (180.0, 108.0),
+        ElementKind::SketchGroup => (380.0, 220.0),
     }
 }
 

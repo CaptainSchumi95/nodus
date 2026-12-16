@@ -1,6 +1,7 @@
 import type {
   ActiveTool,
   AiAttribution,
+  ArchimateColorStyle,
   CameraState,
   Diagram,
   Diagnostic,
@@ -19,6 +20,7 @@ export interface CanvasPreferences {
   zoomSensitivity: number;
   showAttributionBadges: boolean;
   reducedMotion: boolean;
+  archimateColorStyle?: ArchimateColorStyle;
 }
 
 export interface CanvasOverlayState {
@@ -43,8 +45,22 @@ export interface CanvasCallbacks {
   onDoubleClickNode: (nodeId: string, clientX: number, clientY: number) => void;
   onCreateNodeAt: (tool: ActiveTool, x: number, y: number, targetNodeId?: string | null) => void;
   onConnectElements: (sourceElementId: string, targetElementId: string, relationKind: RelationKind) => void;
+  onMagicConnect?: (
+    sourceNodeId: string,
+    sourceElementId: string,
+    targetNodeId: string,
+    targetElementId: string,
+    clientX: number,
+    clientY: number,
+  ) => void;
+  onArchimateNestDrop?: (
+    childNodeId: string,
+    newParentNodeId: string | null,
+    clientX: number,
+    clientY: number,
+  ) => void;
   onReorderSequenceMessage: (relationId: string, newOrder: number) => void;
-  onDropModelElement: (elementId: string, x: number, y: number) => void;
+  onDropModelElement: (elementId: string, x: number, y: number, targetNodeId?: string | null) => void;
   onCameraChange: (camera: CameraState) => void;
   onHoverNode?: (nodeId: string | null) => void;
   onContextMenu?: (info: {

@@ -9,18 +9,21 @@ import {
   FolderKanban,
   FolderOpen,
   GitCompare,
+  Grid3X3,
   LayoutTemplate,
   Plus,
   Radar,
+  RefreshCw,
   Search,
   Settings,
   Share,
+  Upload,
   X,
 } from 'lucide-react';
 import nodusMarkUrl from '../assets/nodus-mark.svg';
 import { useI18n } from '../i18n';
 import { APP_STAGE, type SettingsTab } from '../settings/types';
-import type { Diagram, UpdateStatus, ViewMode } from '../types/nodus';
+import type { Diagram, ProjectMode, UpdateStatus, ViewMode } from '../types/nodus';
 import { diagramKindColor, renderDiagramIcon } from '../utils/diagramMeta';
 
 export interface RecentWorkspace {
@@ -30,6 +33,7 @@ export interface RecentWorkspace {
 
 interface TopBarProps {
   projectName: string;
+  projectMode?: ProjectMode;
   diagrams: Diagram[];
   activeDiagramId: string | null;
   viewMode: ViewMode;
@@ -41,6 +45,8 @@ interface TopBarProps {
   onSelectMode: (mode: ViewMode) => void;
   onOpenNewProject: () => void;
   onOpenWorkspace: () => void;
+  onImportArchimate?: () => void;
+  onSwitchProjectMode?: (mode: ProjectMode) => void;
   onOpenRecentWorkspace: (path: string) => void;
   onOpenNewDiagram: () => void;
   onZoomFit: () => void;
@@ -52,6 +58,7 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({
   projectName,
+  projectMode = 'modeling',
   diagrams,
   activeDiagramId,
   viewMode,
@@ -63,6 +70,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectMode,
   onOpenNewProject,
   onOpenWorkspace,
+  onImportArchimate,
+  onSwitchProjectMode,
   onOpenRecentWorkspace,
   onOpenNewDiagram,
   onZoomFit,
@@ -274,6 +283,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             </span>
             <ChevronDown size={11} />
           </button>
+
+          {onSwitchProjectMode && (
+            <button
+              type="button"
+              className={`mode-pill ${projectMode === 'archimate' ? 'archimate' : ''}`}
+              onClick={() => onSwitchProjectMode(projectMode === 'archimate' ? 'modeling' : 'archimate')}
+              title={t('archi.switchModeHint')}
+            >
+              {projectMode === 'archimate' ? 'ARCHI 3.2' : 'UML/BPMN'}
+            </button>
+          )}
         </div>
 
         <div className="tab-strip-wrap">
@@ -481,6 +501,40 @@ export const TopBar: React.FC<TopBarProps> = ({
               <span>{t('topbar.newDiagramWizard')}</span>
             </span>
           </button>
+          {onImportArchimate && (
+            <button
+              type="button"
+              className="context-item"
+              onClick={() => {
+                setProjMenuOpen(false);
+                onImportArchimate();
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Upload size={13} color="#34D399" />
+                <span>{t('archi.importFile')}</span>
+              </span>
+            </button>
+          )}
+          {onSwitchProjectMode && (
+            <button
+              type="button"
+              className="context-item"
+              onClick={() => {
+                setProjMenuOpen(false);
+                onSwitchProjectMode(projectMode === 'archimate' ? 'modeling' : 'archimate');
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <RefreshCw size={13} color="#A78BFA" />
+                <span>
+                  {projectMode === 'archimate'
+                    ? t('archi.switchToModeling')
+                    : t('archi.switchToArchimate')}
+                </span>
+              </span>
+            </button>
+          )}
 
           {recentWorkspaces.length > 0 && (
             <>
@@ -568,6 +622,18 @@ export const TopBar: React.FC<TopBarProps> = ({
         {updateStatus.state === 'installing' && (
           <button type="button" className="pill-btn update-ready" onClick={onOpenUpdateModal}>
             <span>...</span>
+          </button>
+        )}
+
+        {projectMode === 'archimate' && (
+          <button
+            type="button"
+            className={`pill-btn ${viewMode === 'archi_matrix' ? 'active-cyan' : ''}`}
+            onClick={() => onSelectMode(viewMode === 'archi_matrix' ? 'diagram' : 'archi_matrix')}
+            title={t('archi.matrixTitle')}
+          >
+            <Grid3X3 size={12} />
+            <span>{t('archi.matrixBtn')}</span>
           </button>
         )}
 

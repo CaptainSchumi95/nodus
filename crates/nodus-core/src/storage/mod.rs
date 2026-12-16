@@ -1,3 +1,4 @@
+pub mod archimate_showcase;
 pub mod python_sdk;
 pub mod showcase;
 
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::archimate::ProjectMode;
 use crate::diagram::Diagram;
 use crate::model::{Element, Package, Project, Relation};
 use crate::{NodusError, Result};
@@ -17,6 +19,8 @@ struct ProjectManifest {
     id: Uuid,
     name: String,
     version: String,
+    #[serde(default)]
+    mode: ProjectMode,
     #[serde(default)]
     description: String,
     #[serde(default)]
@@ -50,6 +54,7 @@ pub fn save_project(project: &Project, dir: &Path) -> Result<()> {
         id: project.id,
         name: project.name.clone(),
         version: project.version.clone(),
+        mode: project.mode,
         description: project.description.clone(),
         default_diagram_id: project.default_diagram_id,
         packages: packages.clone(),
@@ -159,6 +164,7 @@ pub fn load_project(dir: &Path) -> Result<Project> {
         id: manifest.id,
         name: manifest.name,
         version: manifest.version,
+        mode: manifest.mode,
         description: manifest.description,
         packages,
         elements,

@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Download, Image, X } from 'lucide-react';
+import { Copy, Download, FileCode2, FileText, Globe, Image, X } from 'lucide-react';
 import * as bridge from '../api/bridge';
 import { useI18n } from '../i18n';
-import type { Diagram } from '../types/nodus';
+import type { Diagram, ProjectMode } from '../types/nodus';
 
 interface ExportModalProps {
   open: boolean;
   diagram: Diagram | null;
+  projectMode?: ProjectMode;
   defaultTheme?: 'dark' | 'light';
   pngScale?: 1 | 2 | 3;
   onExportPng: (theme: 'dark' | 'light', scale: 1 | 2 | 3) => string | null;
@@ -17,6 +18,7 @@ interface ExportModalProps {
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   diagram,
+  projectMode = 'modeling',
   defaultTheme = 'dark',
   pngScale = 2,
   onExportPng,
@@ -91,6 +93,41 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       if (saved) onNotify(t('export.savedFile', { file: filename }), 'success');
     } catch (err) {
       onNotify(String(err), 'error');
+    }
+  };
+
+  const showArchiExports =
+    projectMode === 'archimate' ||
+    diagram.kind === 'archimate_view' ||
+    diagram.kind === 'archimate_sketch';
+
+  const handleArchiXml = async (format: 'native' | 'exchange') => {
+    setBusy(true);
+    try {
+      const xml = await bridge.exportArchimateXml(format);
+      const ext = format === 'native' ? 'archimate' : 'xml';
+      const filename = `${diagram.file_slug}.${ext}`;
+      const saved = await bridge.saveTextWithDialog(filename, xml, ext);
+      if (saved) onNotify(t('export.savedFile', { file: filename }), 'success');
+    } catch (err) {
+      onNotify(String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleArchiReport = async (format: 'html' | 'markdown') => {
+    setBusy(true);
+    try {
+      const content = await bridge.exportArchimateReport(format);
+      const ext = format === 'html' ? 'html' : 'md';
+      const filename = `${diagram.file_slug}-report.${ext}`;
+      const saved = await bridge.saveTextWithDialog(filename, content, ext);
+      if (saved) onNotify(t('export.savedFile', { file: filename }), 'success');
+    } catch (err) {
+      onNotify(String(err), 'error');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -173,6 +210,52 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           </div>
 
+          {showArchiExports && (
+            <div style={{ padding: 10, borderRadius: 8, border: '1px solid rgba(56,189,248,0.28)', background: '#0D1017' }}>
+              <div className="section-label" style={{ color: '#38BDF8' }}>
+                {t('archi.exportSection')}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiXml('native')}
+                >
+                  <FileCode2 size={12} color="#34D399" />
+                  <span>{t('archi.exportNative')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiXml('exchange')}
+                >
+                  <FileCode2 size={12} color="#38BDF8" />
+                  <span>{t('archi.exportExchange')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiReport('html')}
+                >
+                  <Globe size={12} color="#A78BFA" />
+                  <span>{t('archi.exportHtml')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiReport('markdown')}
+                >
+                  <FileText size={12} color="#F59E0B" />
+                  <span>{t('archi.exportMarkdown')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div style={{ padding: 10, borderRadius: 8, border: '1px solid #232938', background: '#0D1017' }}>
             <div className="section-label">{t('export.pngTitle', { scale: pngScale })}</div>
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
@@ -186,6 +269,52 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </button>
             </div>
           </div>
+
+          {showArchiExports && (
+            <div style={{ padding: 10, borderRadius: 8, border: '1px solid rgba(56,189,248,0.28)', background: '#0D1017' }}>
+              <div className="section-label" style={{ color: '#38BDF8' }}>
+                {t('archi.exportSection')}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiXml('native')}
+                >
+                  <FileCode2 size={12} color="#34D399" />
+                  <span>{t('archi.exportNative')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiXml('exchange')}
+                >
+                  <FileCode2 size={12} color="#38BDF8" />
+                  <span>{t('archi.exportExchange')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiReport('html')}
+                >
+                  <Globe size={12} color="#A78BFA" />
+                  <span>{t('archi.exportHtml')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={busy}
+                  onClick={() => void handleArchiReport('markdown')}
+                >
+                  <FileText size={12} color="#F59E0B" />
+                  <span>{t('archi.exportMarkdown')}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           <div style={{ padding: 10, borderRadius: 8, border: '1px solid #232938', background: '#0D1017' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>

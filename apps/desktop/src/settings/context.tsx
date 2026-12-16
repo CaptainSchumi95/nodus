@@ -32,6 +32,7 @@ export function applySettingsToDocument(settings: AppSettings): void {
 
   root.dataset.density = settings.density;
   root.dataset.reducedMotion = String(settings.reducedMotion);
+  root.dataset.archimateStyle = settings.archimateColorStyle;
   root.lang = settings.locale;
 
   setThemeAccent(accent.hex, accent.rgb);

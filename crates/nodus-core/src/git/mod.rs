@@ -476,6 +476,8 @@ struct ManifestStub {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    mode: crate::archimate::ProjectMode,
+    #[serde(default)]
     default_diagram_id: Option<Uuid>,
     #[serde(default)]
     packages: Vec<Package>,
@@ -550,6 +552,7 @@ fn load_project_from_ref(repo: &Repository, dir: &Path, git_ref: &str) -> Result
         name: manifest.name,
         version: manifest.version,
         description: manifest.description,
+        mode: manifest.mode,
         packages,
         elements,
         relations,

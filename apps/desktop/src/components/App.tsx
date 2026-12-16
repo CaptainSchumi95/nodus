@@ -21,6 +21,11 @@ import {
 } from 'lucide-react';
 import * as bridge from '../api/bridge';
 import nodusLogoLockupUrl from '../assets/nodus-logo-lockup.svg';
+import {
+  ARCHI_CONCEPT_MAP,
+  ARCHI_RELATIONS,
+  getPreferredNestingRelationsLocal,
+} from '../canvas/archimate';
 import { NodusCanvasEngine } from '../canvas/renderer';
 import type { CanvasCallbacks } from '../canvas/types';
 import { useI18n } from '../i18n';
@@ -30,6 +35,9 @@ import { APP_STAGE, APP_VERSION, type SettingsTab } from '../settings/types';
 import type {
   ActiveTool,
   AppStateSnapshot,
+  ArchiConcept,
+  ArchiRelationKind,
+  ArchiViewpoint,
   AuthStatus,
   CameraState,
   CopilotConfig,
@@ -48,6 +56,7 @@ import type {
   ModelOption,
   Package,
   PlanStep,
+  ProjectMode,
   QuickFix,
   RelationKind,
   UpdateStatus,
@@ -57,6 +66,7 @@ import type {
 } from '../types/nodus';
 import { ActivityRail } from './ActivityRail';
 import { AiCopilotDrawer } from './AiCopilotDrawer';
+import { ArchiMatrixView } from './ArchiMatrixView';
 import { AuditPanel } from './AuditPanel';
 import { buildCleanWireMessages, isProviderConnected } from '../utils/models';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
@@ -70,6 +80,7 @@ import { McpPopover } from './McpPopover';
 import { Minimap } from './Minimap';
 import { NewDiagramModal } from './NewDiagramModal';
 import { NewProjectModal } from './NewProjectModal';
+import { RelationGlyph } from './RelationGlyph';
 import { SettingsModal } from './SettingsModal';
 import { ToastStack, type ToastMessage } from './Toast';
 import { TopBar, type RecentWorkspace } from './TopBar';
@@ -188,6 +199,10 @@ function defaultRelationForDiagram(kind: DiagramKind): RelationKind {
       return 'sequence_flow';
     case 'eriksson_penker':
       return 'ep_input';
+    case 'archimate_view':
+      return 'archi_serving';
+    case 'archimate_sketch':
+      return 'archi_association';
   }
 }
 
@@ -269,6 +284,28 @@ export const App: React.FC = () => {
     x: number;
     y: number;
     items: ContextMenuItem[];
+  } | null>(null);
+
+  const [magicMenu, setMagicMenu] = useState<{
+    x: number;
+    y: number;
+    diagramId: string;
+    sourceElementId: string;
+    targetElementId: string;
+    sourceName: string;
+    targetName: string;
+    options: ArchiRelationKind[];
+  } | null>(null);
+
+  const [nestMenu, setNestMenu] = useState<{
+    x: number;
+    y: number;
+    diagramId: string;
+    parentElementId: string;
+    childElementId: string;
+    parentName: string;
+    childName: string;
+    options: ArchiRelationKind[];
   } | null>(null);
 
   const [promptModal, setPromptModal] = useState<{
@@ -406,15 +443,31 @@ export const App: React.FC = () => {
     }
   }, [notify]);
 
+  const handleCheckUpdatesRef = useRef(handleCheckUpdates);
+  handleCheckUpdatesRef.current = handleCheckUpdates;
+  const updateStateRef = useRef(updateStatus.state);
+  updateStateRef.current = updateStatus.state;
+
   useEffect(() => {
     if (updateBootCheckedRef.current) return;
-    updateBootCheckedRef.current = true;
     if (!bridge.isTauri() || !settings.autoCheckUpdates) return;
+    let retryTimer: number | undefined;
     const timer = window.setTimeout(() => {
-      void handleCheckUpdates(true);
+      updateBootCheckedRef.current = true;
+      void handleCheckUpdatesRef.current(true);
+      retryTimer = window.setTimeout(() => {
+        if (updateStateRef.current === 'idle') {
+          void handleCheckUpdatesRef.current(true);
+        }
+      }, 18000);
     }, 3000);
-    return () => window.clearTimeout(timer);
-  }, [handleCheckUpdates, settings.autoCheckUpdates]);
+    return () => {
+      window.clearTimeout(timer);
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+      }
+    };
+  }, [settings.autoCheckUpdates]);
 
   const recordRecentWorkspace = useCallback((snap: AppStateSnapshot) => {
     if (!snap.workspace_dir) return;
@@ -1408,13 +1461,56 @@ export const App: React.FC = () => {
               stereotype: 'system',
               element_kind: { type: 'ep_resource', data: { resource_kind: 'system', is_rule: false } },
             };
+          case 'create_sketch_sticky':
+            return {
+              name: `Note ${count}`,
+              element_kind: { type: 'sketch_sticky', data: { color: 'amber' } },
+              w: 210,
+              h: 112,
+            };
+          case 'create_sketch_group':
+            return {
+              name: `Group ${count}`,
+              element_kind: { type: 'sketch_group' },
+              w: 340,
+              h: 220,
+            };
           default:
+            if (tool.startsWith('create_archi_')) {
+              const concept = tool.slice('create_archi_'.length) as ArchiConcept;
+              const meta = ARCHI_CONCEPT_MAP[concept];
+              if (meta) {
+                const label = localeRef.current === 'sk' ? meta.labelSk : meta.labelEn;
+                return {
+                  name:
+                    concept === 'and_junction' || concept === 'or_junction'
+                      ? meta.labelEn
+                      : `${label.replace(/\s*\([^)]*\)/g, '')} ${count}`,
+                  element_kind: { type: 'archimate', data: { concept } },
+                  w: meta.defaultSize[0],
+                  h: meta.defaultSize[1],
+                };
+              }
+            }
             return null;
         }
       };
 
       const spec = buildSpec();
       if (!spec) return;
+      const targetIsContainer = Boolean(
+        targetNodeId &&
+          activeDiagram.nodes.some((n) => {
+            if (n.id !== targetNodeId) return false;
+            const el = snapshot.project.elements[n.element_id];
+            if (!el) return false;
+            if (el.kind.type === 'sketch_group') return true;
+            if (el.kind.type === 'archimate') {
+              return Boolean(ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike);
+            }
+            return false;
+          }),
+      );
       try {
         const elId = crypto.randomUUID();
         const out = await bridge.executeBatch(`Create ${spec.name}`, [
@@ -1435,7 +1531,7 @@ export const App: React.FC = () => {
             y,
             width: spec.w ?? null,
             height: spec.h ?? null,
-            parent_node_id: null,
+            parent_node_id: targetIsContainer ? targetNodeId ?? null : null,
           },
         ]);
         setActiveTool('select');
@@ -1470,6 +1566,7 @@ export const App: React.FC = () => {
       zoomSensitivity: settings.zoomSensitivity,
       showAttributionBadges: settings.showAttributionBadges,
       reducedMotion: settings.reducedMotion,
+      archimateColorStyle: settings.archimateColorStyle,
     }),
     [
       settings.gridStyle,
@@ -1479,6 +1576,7 @@ export const App: React.FC = () => {
       settings.zoomSensitivity,
       settings.showAttributionBadges,
       settings.reducedMotion,
+      settings.archimateColorStyle,
     ],
   );
 
@@ -1588,6 +1686,75 @@ export const App: React.FC = () => {
           notify(err instanceof Error ? err.message : String(err), 'error');
         }
       },
+      onMagicConnect: async (_srcNodeId, srcElId, _dstNodeId, dstElId, clientX, clientY) => {
+        if (!activeDiagram || !snapshot) return;
+        const srcEl = snapshot.project.elements[srcElId];
+        const dstEl = snapshot.project.elements[dstElId];
+        if (!srcEl || !dstEl) return;
+        let options: ArchiRelationKind[] = ARCHI_RELATIONS.map((r) => r.kind);
+        if (srcEl.kind.type === 'archimate' && dstEl.kind.type === 'archimate') {
+          try {
+            options = await bridge.getValidArchimateRelations(
+              srcEl.kind.data.concept,
+              dstEl.kind.data.concept,
+            );
+          } catch {
+            // fallback to full list
+          }
+        }
+        setMagicMenu({
+          x: Math.min(window.innerWidth - 260, Math.max(12, clientX)),
+          y: Math.min(window.innerHeight - 320, Math.max(12, clientY)),
+          diagramId: activeDiagram.id,
+          sourceElementId: srcElId,
+          targetElementId: dstElId,
+          sourceName: srcEl.name,
+          targetName: dstEl.name,
+          options,
+        });
+      },
+      onArchimateNestDrop: async (childNodeId, newParentNodeId, clientX, clientY) => {
+        if (!activeDiagram || !snapshot) return;
+        const childNode = activeDiagram.nodes.find((n) => n.id === childNodeId);
+        if (!childNode) return;
+        await execCmd({
+          kind: 'move_resize_node',
+          diagram_id: activeDiagram.id,
+          node_id: childNode.id,
+          x: childNode.x,
+          y: childNode.y,
+          width: null,
+          height: null,
+          pinned: true,
+          parent_node_id: newParentNodeId,
+        });
+        if (!newParentNodeId) return;
+        const parentNode = activeDiagram.nodes.find((n) => n.id === newParentNodeId);
+        const parentEl = parentNode ? snapshot.project.elements[parentNode.element_id] : null;
+        const childEl = snapshot.project.elements[childNode.element_id];
+        if (!parentEl || !childEl) return;
+        const alreadyLinked = Object.values(snapshot.project.relations).some(
+          (r) =>
+            (r.source_id === parentEl.id && r.target_id === childEl.id) ||
+            (r.source_id === childEl.id && r.target_id === parentEl.id),
+        );
+        if (!alreadyLinked && parentEl.kind.type === 'archimate' && childEl.kind.type === 'archimate') {
+          const opts = getPreferredNestingRelationsLocal(
+            parentEl.kind.data.concept,
+            childEl.kind.data.concept,
+          );
+          setNestMenu({
+            x: Math.min(window.innerWidth - 260, Math.max(12, clientX)),
+            y: Math.min(window.innerHeight - 240, Math.max(12, clientY)),
+            diagramId: activeDiagram.id,
+            parentElementId: parentEl.id,
+            childElementId: childEl.id,
+            parentName: parentEl.name,
+            childName: childEl.name,
+            options: opts,
+          });
+        }
+      },
       onReorderSequenceMessage: async (relationId, newOrder) => {
         if (!activeDiagram) return;
         await execCmd({
@@ -1597,7 +1764,7 @@ export const App: React.FC = () => {
           new_order: newOrder,
         });
       },
-      onDropModelElement: async (elementId, x, y) => {
+      onDropModelElement: async (elementId, x, y, targetNodeId) => {
         if (!activeDiagram) return;
         await execCmd({
           kind: 'add_node_to_diagram',
@@ -1607,7 +1774,7 @@ export const App: React.FC = () => {
           y,
           width: null,
           height: null,
-          parent_node_id: null,
+          parent_node_id: targetNodeId ?? null,
         });
       },
       onCameraChange: (cam) => {
@@ -2191,10 +2358,15 @@ export const App: React.FC = () => {
     }
   }, [zenMode, settings.zenLaserDefault]);
 
-  const openWizardForKind = useCallback((kind: DiagramKind = 'class') => {
-    setNewDiagramDefaultKind(kind);
-    setNewDiagramOpen(true);
-  }, []);
+  const openWizardForKind = useCallback(
+    (kind?: DiagramKind) => {
+      const fb: DiagramKind =
+        snapshot?.project.mode === 'archimate' ? 'archimate_view' : 'class';
+      setNewDiagramDefaultKind(kind ?? fb);
+      setNewDiagramOpen(true);
+    },
+    [snapshot?.project.mode],
+  );
 
   const handleOpenWorkspaceFolder = useCallback(async () => {
     try {
@@ -2219,6 +2391,58 @@ export const App: React.FC = () => {
       notify(err instanceof Error ? err.message : String(err), 'error');
     }
   }, [notify, t]);
+
+  const handleLoadArchimateShowcase = useCallback(async () => {
+    try {
+      const next = await bridge.createWorkspace({
+        name: 'ArchiBank Digital Platform',
+        showcase: true,
+        mode: 'archimate',
+      });
+      setSnapshot(next);
+      setActiveDiagramId(next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null);
+      setSelectedNodeIds([]);
+      setSelectedEdgeId(null);
+      setViewMode('diagram');
+      recordRecentWorkspace(next);
+      notify(t('app.notify.createdProject', { name: next.project.name }), 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [notify, recordRecentWorkspace, t]);
+
+  const handleImportArchimate = useCallback(async () => {
+    try {
+      const picked = await bridge.pickOpenFile([
+        { name: 'ArchiMate Model', extensions: ['archimate', 'xml'] },
+      ]);
+      if (!picked) return;
+      const next = await bridge.importArchimateFile(picked);
+      setSnapshot(next);
+      setActiveDiagramId(next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null);
+      setSelectedNodeIds([]);
+      setSelectedEdgeId(null);
+      setViewMode('diagram');
+      recordRecentWorkspace(next);
+      notify(t('archi.importedToast', { name: next.project.name }), 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [notify, recordRecentWorkspace, t]);
+
+  const handleSwitchProjectMode = useCallback(
+    async (mode: ProjectMode) => {
+      await execCmd({ kind: 'set_project_mode', mode });
+      if (mode !== 'archimate' && viewMode === 'archi_matrix') {
+        setViewMode('diagram');
+      }
+      notify(
+        mode === 'archimate' ? t('archi.switchedToArchimate') : t('archi.switchedToModeling'),
+        'info',
+      );
+    },
+    [execCmd, notify, t, viewMode],
+  );
 
   const handleDiagramContextMenu = useCallback(
     (diag: Diagram, clientX: number, clientY: number) => {
@@ -2766,7 +2990,10 @@ export const App: React.FC = () => {
   const demoScriptAvailable = snapshot.workspace_files.includes('scripts/demo_add_notification.py');
   const activeStep = activeDiagram?.walkthrough[zenStepIndex] ?? null;
   const canDslSplit = Boolean(
-    activeDiagram && (activeDiagram.kind === 'sequence' || activeDiagram.kind === 'class'),
+    activeDiagram &&
+      (activeDiagram.kind === 'sequence' ||
+        activeDiagram.kind === 'class' ||
+        activeDiagram.kind === 'archimate_view'),
   );
 
   const commitInlineRename = () => {
@@ -2800,6 +3027,7 @@ export const App: React.FC = () => {
       {!zenMode && (
         <TopBar
           projectName={snapshot.project.name}
+          projectMode={snapshot.project.mode ?? 'modeling'}
           diagrams={diagrams}
           activeDiagramId={activeDiagram?.id ?? null}
           viewMode={viewMode}
@@ -2811,6 +3039,8 @@ export const App: React.FC = () => {
           onSelectMode={setViewMode}
           onOpenNewProject={() => setNewProjectOpen(true)}
           onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
+          onImportArchimate={() => void handleImportArchimate()}
+          onSwitchProjectMode={(mode) => void handleSwitchProjectMode(mode)}
           onOpenRecentWorkspace={async (path) => {
             try {
               const next = await bridge.openWorkspace(path);
@@ -2821,7 +3051,7 @@ export const App: React.FC = () => {
               notify(err instanceof Error ? err.message : String(err), 'error');
             }
           }}
-          onOpenNewDiagram={() => openWizardForKind('class')}
+          onOpenNewDiagram={() => openWizardForKind()}
           onZoomFit={() => engineRef.current?.fitToView()}
           onOpenCommandPalette={() => setPaletteOpen(true)}
           onOpenExport={() => setExportOpen(true)}
@@ -2925,15 +3155,19 @@ export const App: React.FC = () => {
             footer={
               <button
                 type="button"
-                className="rail-version"
+                className={`rail-version ${updateStatus.state === 'available' ? 'has-update' : ''}`}
                 onClick={() =>
                   updateStatus.state === 'available'
                     ? setUpdateModalOpen(true)
                     : openSettings('about')
                 }
-                title={`Nodus v${APP_VERSION}`}
+                title={
+                  updateStatus.state === 'available'
+                    ? t('update.pillAvailable', { version: updateStatus.version })
+                    : `Nodus v${APP_VERSION}`
+                }
               >
-                v{APP_VERSION}
+                {updateStatus.state === 'available' ? `↑ ${updateStatus.version}` : `v${APP_VERSION}`}
               </button>
             }
           />
@@ -3021,8 +3255,53 @@ export const App: React.FC = () => {
           <div className="canvas-viewport">
             <canvas ref={canvasRef} className="canvas-el" />
 
+            {viewMode === 'archi_matrix' && (
+              <ArchiMatrixView
+                project={snapshot.project}
+                onSelectElement={(elId) => {
+                  const targetDiag =
+                    diagrams.find((d) => d.nodes.some((n) => n.element_id === elId)) ?? activeDiagram;
+                  if (targetDiag) {
+                    setActiveDiagramId(targetDiag.id);
+                    const nd = targetDiag.nodes.find((n) => n.element_id === elId);
+                    if (nd) setSelectedNodeIds([nd.id]);
+                  }
+                  setViewMode('diagram');
+                }}
+                onSelectRelation={(relId) => {
+                  const targetDiag =
+                    diagrams.find((d) => d.edges.some((e) => e.relation_id === relId)) ?? activeDiagram;
+                  if (targetDiag) {
+                    setActiveDiagramId(targetDiag.id);
+                    const ed = targetDiag.edges.find((e) => e.relation_id === relId);
+                    if (ed) setSelectedEdgeId(ed.id);
+                  }
+                  setViewMode('diagram');
+                  setRightPanel('inspector');
+                }}
+                onCreateRelation={async (srcId, dstId, relKind) => {
+                  await execCmd({
+                    kind: 'create_relation',
+                    id: crypto.randomUUID(),
+                    diagram_id: activeDiagram?.id ?? null,
+                    relation_kind: relKind,
+                    source_id: srcId,
+                    target_id: dstId,
+                    label: null,
+                    stereotype: null,
+                    source_multiplicity: null,
+                    target_multiplicity: null,
+                    guard: null,
+                    order: null,
+                    fragment_id: null,
+                    operand_index: null,
+                  });
+                }}
+              />
+            )}
+
             {/* Empty Project Onboarding (when project has 0 diagrams) */}
-            {!zenMode && diagrams.length === 0 && (
+            {!zenMode && diagrams.length === 0 && viewMode === 'diagram' && (
               <div
                 style={{
                   position: 'absolute',
@@ -3038,7 +3317,7 @@ export const App: React.FC = () => {
                   className="onboarding-card ui-scaled"
                   style={{
                     pointerEvents: 'auto',
-                    width: 'min(560px, calc(90% / var(--ui-scale, 1)))',
+                    width: 'min(590px, calc(90% / var(--ui-scale, 1)))',
                     padding: 20,
                     borderRadius: 12,
                     background: 'rgba(17, 20, 28, 0.92)',
@@ -3047,28 +3326,52 @@ export const App: React.FC = () => {
                     boxShadow: '0 20px 52px rgba(0,0,0,0.6)',
                   }}
                 >
-                  <div style={{ fontFamily: 'var(--font-title)', fontSize: 18, letterSpacing: '0.06em', marginBottom: 4 }}>
-                    {t('app.emptyProjectHeading', { name: snapshot.project.name.toUpperCase() })}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 6 }}>
+                    <div style={{ fontFamily: 'var(--font-title)', fontSize: 18, letterSpacing: '0.06em' }}>
+                      {t('app.emptyProjectHeading', { name: snapshot.project.name.toUpperCase() })}
+                    </div>
+                    <div className="seg-choice-group">
+                      <button
+                        type="button"
+                        className={`seg-choice ${(snapshot.project.mode ?? 'modeling') === 'modeling' ? 'active' : ''}`}
+                        onClick={() => void handleSwitchProjectMode('modeling')}
+                      >
+                        UML / BPMN
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-choice ${snapshot.project.mode === 'archimate' ? 'active' : ''}`}
+                        onClick={() => void handleSwitchProjectMode('archimate')}
+                      >
+                        ArchiMate 3.2
+                      </button>
+                    </div>
                   </div>
                   <div style={{ fontSize: 12.5, color: '#94A3B8', marginBottom: 14 }}>
                     {t('app.emptyProjectSub')}
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8, marginBottom: 12 }}>
-                    {getLocalizedDiagramCatalog(locale).map((dt) => (
-                      <button
-                        key={dt.kind}
-                        type="button"
-                        className="palette-item"
-                        style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}
-                        onClick={() => openWizardForKind(dt.kind)}
-                      >
-                        <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9' }}>{dt.title}</span>
-                        <span className="mono" style={{ fontSize: 10, color: 'var(--accent-cobalt)' }}>{dt.group}</span>
-                      </button>
-                    ))}
+                    {getLocalizedDiagramCatalog(locale)
+                      .filter((dt) =>
+                        snapshot.project.mode === 'archimate'
+                          ? dt.group === 'ArchiMate 3.2'
+                          : dt.group !== 'ArchiMate 3.2',
+                      )
+                      .map((dt) => (
+                        <button
+                          key={dt.kind}
+                          type="button"
+                          className="palette-item"
+                          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}
+                          onClick={() => openWizardForKind(dt.kind)}
+                        >
+                          <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9' }}>{dt.title}</span>
+                          <span className="mono" style={{ fontSize: 10, color: 'var(--accent-cobalt)' }}>{dt.group}</span>
+                        </button>
+                      ))}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-                    <button type="button" className="pill-btn primary" onClick={() => openWizardForKind('class')}>
+                    <button type="button" className="pill-btn primary" onClick={() => openWizardForKind()}>
                       <LayoutTemplate size={12} />
                       <span>{t('app.openDiagramWizard')}</span>
                     </button>
@@ -3076,25 +3379,37 @@ export const App: React.FC = () => {
                       <FilePlus2 size={12} />
                       <span>{t('topbar.newProject')}</span>
                     </button>
+                    <button type="button" className="pill-btn" onClick={() => void handleImportArchimate()}>
+                      <Layers size={12} color="#34D399" />
+                      <span>{t('archi.importFile')}</span>
+                    </button>
                   </div>
 
-                  <div style={{ borderTop: '1px solid #232938', paddingTop: 10 }}>
-                    <div className="section-label" style={{ marginBottom: 6 }}>
+                  <div style={{ borderTop: '1px solid #232938', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div className="section-label" style={{ marginBottom: 2 }}>
                       {t('app.templatesLabel')}
                     </div>
                     <button
                       type="button"
                       className="palette-item"
                       style={{ width: '100%', justifyContent: 'space-between' }}
-                      onClick={() => void handleResetShowcase()}
+                      onClick={() =>
+                        void (snapshot.project.mode === 'archimate'
+                          ? handleLoadArchimateShowcase()
+                          : handleResetShowcase())
+                      }
                     >
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
                         <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9', display: 'flex', alignItems: 'center', gap: 6 }}>
                           <Sparkles size={12} color="#38BDF8" />
-                          {t('app.loadShowcaseTemplate')}
+                          {snapshot.project.mode === 'archimate'
+                            ? t('archi.showcaseTitle')
+                            : t('app.loadShowcaseTemplate')}
                         </span>
                         <span style={{ fontSize: 11, color: '#94A3B8' }}>
-                          {t('app.loadShowcaseTemplateDesc')}
+                          {snapshot.project.mode === 'archimate'
+                            ? t('archi.showcaseDesc')
+                            : t('app.loadShowcaseTemplateDesc')}
                         </span>
                       </div>
                     </button>
@@ -3158,6 +3473,7 @@ export const App: React.FC = () => {
             {activeDiagram && (
               <FloatingDock
                 diagramKind={activeDiagram.kind}
+                diagramViewpoint={activeDiagram.viewpoint ?? null}
                 viewMode={viewMode}
                 zenMode={zenMode}
                 activeTool={activeTool}
@@ -3421,7 +3737,8 @@ export const App: React.FC = () => {
       <NewProjectModal
         open={newProjectOpen}
         onClose={() => setNewProjectOpen(false)}
-        onCreated={async (name, path, description, showcase, initialDiagram) => {
+        onImportArchimate={() => void handleImportArchimate()}
+        onCreated={async (name, path, description, showcase, initialDiagram, mode) => {
           setNewProjectOpen(false);
           try {
             const next = await bridge.createWorkspace({
@@ -3430,11 +3747,13 @@ export const App: React.FC = () => {
               description,
               showcase,
               initialDiagram,
+              mode,
             });
             setSnapshot(next);
             setActiveDiagramId(next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null);
             setSelectedNodeIds([]);
             setSelectedEdgeId(null);
+            setViewMode('diagram');
             recordRecentWorkspace(next);
             notify(t('app.notify.createdProject', { name: next.project.name }), 'success');
           } catch (err) {
@@ -3445,22 +3764,156 @@ export const App: React.FC = () => {
 
       <NewDiagramModal
         open={newDiagramOpen}
+        projectMode={snapshot.project.mode ?? 'modeling'}
         initialKind={newDiagramDefaultKind}
         packages={packagesList}
         onClose={() => setNewDiagramOpen(false)}
-        onCreate={async (name, kind) => {
+        onCreate={async (name, kind, viewpoint) => {
           const did = crypto.randomUUID();
-          await execCmd({
-            kind: 'create_diagram',
-            id: did,
-            name,
-            diagram_kind: kind,
-          });
+          const cmds: Array<Record<string, unknown>> = [
+            {
+              kind: 'create_diagram',
+              id: did,
+              name,
+              diagram_kind: kind,
+            },
+          ];
+          if (kind === 'archimate_view' && viewpoint) {
+            cmds.push({
+              kind: 'set_diagram_viewpoint',
+              diagram_id: did,
+              viewpoint: viewpoint as ArchiViewpoint,
+            });
+          }
+          await bridge.executeBatch('Create Diagram', cmds);
+          await refreshState();
           setActiveDiagramId(did);
           setViewMode('diagram');
           setConnectRelationKind(defaultRelationForDiagram(kind));
         }}
       />
+
+      {magicMenu && (
+        <div
+          className="magic-popover"
+          style={{ left: magicMenu.x, top: magicMenu.y }}
+          onMouseLeave={() => {}}
+        >
+          <div className="magic-popover-head">
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Sparkles size={12} color="#38BDF8" />
+              <span>{t('archi.magicTitle')}</span>
+            </span>
+            <button type="button" className="dock-btn" style={{ width: 20, height: 20 }} onClick={() => setMagicMenu(null)}>
+              ×
+            </button>
+          </div>
+          <div className="magic-popover-sub">
+            {magicMenu.sourceName} → {magicMenu.targetName}
+          </div>
+          <div className="magic-popover-list">
+            {magicMenu.options.map((rk) => {
+              const meta = ARCHI_RELATIONS.find((x) => x.kind === rk);
+              if (!meta) return null;
+              return (
+                <button
+                  key={rk}
+                  type="button"
+                  className="context-item"
+                  onClick={async () => {
+                    const m = magicMenu;
+                    setMagicMenu(null);
+                    setActiveTool('select');
+                    await execCmd({
+                      kind: 'create_relation',
+                      id: crypto.randomUUID(),
+                      diagram_id: m.diagramId,
+                      relation_kind: meta.relationKind,
+                      source_id: m.sourceElementId,
+                      target_id: m.targetElementId,
+                      label: null,
+                      stereotype: null,
+                      source_multiplicity: null,
+                      target_multiplicity: null,
+                      guard: null,
+                      order: null,
+                      fragment_id: null,
+                      operand_index: null,
+                    });
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <RelationGlyph kind={meta.relationKind} color="#38BDF8" />
+                    <span>{locale === 'sk' ? meta.labelSk : meta.labelEn}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {nestMenu && (
+        <div
+          className="magic-popover"
+          style={{ left: nestMenu.x, top: nestMenu.y }}
+        >
+          <div className="magic-popover-head">
+            <span>{t('archi.nestRelationTitle')}</span>
+            <button type="button" className="dock-btn" style={{ width: 20, height: 20 }} onClick={() => setNestMenu(null)}>
+              ×
+            </button>
+          </div>
+          <div className="magic-popover-sub">
+            {nestMenu.parentName} ⊃ {nestMenu.childName}
+          </div>
+          <div className="magic-popover-list">
+            {nestMenu.options.map((rk) => {
+              const meta = ARCHI_RELATIONS.find((x) => x.kind === rk);
+              if (!meta) return null;
+              return (
+                <button
+                  key={rk}
+                  type="button"
+                  className="context-item"
+                  onClick={async () => {
+                    const nm = nestMenu;
+                    setNestMenu(null);
+                    await execCmd({
+                      kind: 'create_relation',
+                      id: crypto.randomUUID(),
+                      diagram_id: nm.diagramId,
+                      relation_kind: meta.relationKind,
+                      source_id: nm.parentElementId,
+                      target_id: nm.childElementId,
+                      label: null,
+                      stereotype: null,
+                      source_multiplicity: null,
+                      target_multiplicity: null,
+                      guard: null,
+                      order: null,
+                      fragment_id: null,
+                      operand_index: null,
+                    });
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <RelationGlyph kind={meta.relationKind} color="#34D399" />
+                    <span>{locale === 'sk' ? meta.labelSk : meta.labelEn}</span>
+                  </span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className="context-item"
+              onClick={() => setNestMenu(null)}
+            >
+              <span style={{ color: '#94A3B8' }}>{t('archi.nestVisualOnly')}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {contextMenu && (
         <ContextMenu
@@ -3603,6 +4056,7 @@ export const App: React.FC = () => {
       <ExportModal
         open={exportOpen}
         diagram={activeDiagram}
+        projectMode={snapshot.project.mode ?? 'modeling'}
         defaultTheme={settings.defaultExportTheme}
         pngScale={settings.pngExportScale}
         onExportPng={(theme, scale) => engineRef.current?.exportPngDataUrl(scale, theme) ?? null}

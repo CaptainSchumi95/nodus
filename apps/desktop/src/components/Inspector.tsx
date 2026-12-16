@@ -10,10 +10,13 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
+import { ARCHI_CONCEPT_MAP, ARCHI_LAYER_MAP, ARCHI_VIEWPOINTS } from '../canvas/archimate';
 import { formatAttrText, formatOpText } from '../canvas/shapes';
 import { useI18n } from '../i18n';
 import { getLocalizedRelationOptions } from '../i18n/palette';
 import type {
+  ArchiAccessType,
+  ArchiViewpoint,
   Diagram,
   Diagnostic,
   Project,
@@ -697,7 +700,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                         ))}
                       </select>
                     </div>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#CBD5E1' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#CBD5E1' }}>
                       <input
                         type="checkbox"
                         checked={selectedElement.kind.data.is_rule}
@@ -716,6 +719,152 @@ export const Inspector: React.FC<InspectorProps> = ({
                       {t('inspector.controlRule')}
                     </label>
                   </>
+                )}
+
+                {selectedElement.kind.type === 'archimate' && (() => {
+                  const meta = ARCHI_CONCEPT_MAP[selectedElement.kind.data.concept];
+                  const lMeta = meta ? ARCHI_LAYER_MAP[meta.layer] : ARCHI_LAYER_MAP.other;
+                  const tagEntries = Object.entries(selectedElement.tags ?? {});
+                  return (
+                    <>
+                      <div className="archi-hint-card" style={{ borderColor: `${lMeta.accent}44` }}>
+                        <div className="archi-hint-head">
+                          <span className="archi-layer-dot" style={{ background: lMeta.accent }} />
+                          <span style={{ color: lMeta.accent, fontWeight: 700, fontSize: 11 }}>
+                            {meta ? (locale === 'sk' ? meta.labelSk : meta.labelEn) : selectedElement.kind.data.concept}
+                          </span>
+                          <span className="mono" style={{ fontSize: 10, color: '#64748B', marginLeft: 'auto' }}>
+                            {locale === 'sk' ? lMeta.labelSk : lMeta.labelEn}
+                          </span>
+                        </div>
+                        {meta && (
+                          <div style={{ fontSize: 11.5, color: '#94A3B8', lineHeight: 1.45 }}>
+                            {locale === 'sk' ? meta.hintSk : meta.hintEn}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="archi-tags-section">
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <div className="section-label" style={{ marginBottom: 0 }}>
+                            {t('archi.properties')}
+                          </div>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
+                            onClick={() => {
+                              const existing = { ...(selectedElement.tags ?? {}) };
+                              let idx = Object.keys(existing).length + 1;
+                              let key = `prop_${idx}`;
+                              while (key in existing) {
+                                idx += 1;
+                                key = `prop_${idx}`;
+                              }
+                              existing[key] = '';
+                              onExecuteCommand({
+                                kind: 'update_element',
+                                element_id: selectedElement.id,
+                                tags: existing,
+                              });
+                            }}
+                          >
+                            <Plus size={10} />
+                            <span>{t('archi.addProperty')}</span>
+                          </button>
+                        </div>
+                        {tagEntries.length === 0 ? (
+                          <div style={{ fontSize: 11, color: '#64748B' }}>{t('archi.noProperties')}</div>
+                        ) : (
+                          <div className="archi-tags-list">
+                            {tagEntries.map(([k, v]) => (
+                              <div key={k} className="archi-tag-row">
+                                <input
+                                  className="input-dark mono"
+                                  style={{ fontSize: 11 }}
+                                  defaultValue={k}
+                                  onBlur={(e) => {
+                                    const nextKey = e.target.value.trim();
+                                    if (!nextKey || nextKey === k) return;
+                                    const nextTags = { ...(selectedElement.tags ?? {}) };
+                                    delete nextTags[k];
+                                    nextTags[nextKey] = v;
+                                    onExecuteCommand({
+                                      kind: 'update_element',
+                                      element_id: selectedElement.id,
+                                      tags: nextTags,
+                                    });
+                                  }}
+                                />
+                                <input
+                                  className="input-dark mono"
+                                  style={{ fontSize: 11 }}
+                                  value={v}
+                                  onChange={(e) => {
+                                    const nextTags = { ...(selectedElement.tags ?? {}), [k]: e.target.value };
+                                    onExecuteCommand({
+                                      kind: 'update_element',
+                                      element_id: selectedElement.id,
+                                      tags: nextTags,
+                                    });
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="dock-btn"
+                                  style={{ width: 22, height: 22, color: '#F87171' }}
+                                  onClick={() => {
+                                    const nextTags = { ...(selectedElement.tags ?? {}) };
+                                    delete nextTags[k];
+                                    onExecuteCommand({
+                                      kind: 'update_element',
+                                      element_id: selectedElement.id,
+                                      tags: nextTags,
+                                    });
+                                  }}
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+
+                {selectedElement.kind.type === 'sketch_sticky' && (
+                  <div>
+                    <div className="section-label">{t('archi.stickyColor')}</div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {(['amber', 'cyan', 'emerald', 'violet', 'rose'] as const).map((col) => {
+                        const swatchHex: Record<string, string> = {
+                          amber: '#F59E0B',
+                          cyan: '#38BDF8',
+                          emerald: '#34D399',
+                          violet: '#A78BFA',
+                          rose: '#FB7185',
+                        };
+                        const isCur = (selectedElement.kind.type === 'sketch_sticky' ? selectedElement.kind.data.color ?? 'amber' : 'amber') === col;
+                        return (
+                          <button
+                            key={col}
+                            type="button"
+                            className={`accent-swatch ${isCur ? 'active' : ''}`}
+                            style={{ background: swatchHex[col] }}
+                            onClick={() =>
+                              onExecuteCommand({
+                                kind: 'update_element',
+                                element_id: selectedElement.id,
+                                element_kind: { type: 'sketch_sticky', data: { color: col } },
+                              })
+                            }
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
 
                 <div style={{ paddingTop: 6, borderTop: '1px solid #232938', display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -884,6 +1033,63 @@ export const Inspector: React.FC<InspectorProps> = ({
                   </div>
                 </div>
 
+                {selectedRel.kind === 'archi_access' && (
+                  <div>
+                    <div className="section-label">{t('archi.accessType')}</div>
+                    <select
+                      className="input-dark"
+                      value={selectedRel.access_type ?? 'write'}
+                      onChange={(e) =>
+                        onExecuteCommand({
+                          kind: 'update_relation',
+                          relation_id: selectedRel.id,
+                          access_type: e.target.value as ArchiAccessType,
+                        })
+                      }
+                    >
+                      <option value="access">{t('archi.accessNone')}</option>
+                      <option value="read">{t('archi.accessRead')}</option>
+                      <option value="write">{t('archi.accessWrite')}</option>
+                      <option value="read_write">{t('archi.accessReadWrite')}</option>
+                    </select>
+                  </div>
+                )}
+
+                {selectedRel.kind === 'archi_influence' && (
+                  <div>
+                    <div className="section-label">{t('archi.influenceStrength')}</div>
+                    <input
+                      className="input-dark mono"
+                      placeholder="+, ++, -, --"
+                      value={selectedRel.influence_strength ?? ''}
+                      onChange={(e) =>
+                        onExecuteCommand({
+                          kind: 'update_relation',
+                          relation_id: selectedRel.id,
+                          influence_strength: e.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                {selectedRel.kind === 'archi_association' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#CBD5E1' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedRel.is_directed)}
+                      onChange={(e) =>
+                        onExecuteCommand({
+                          kind: 'update_relation',
+                          relation_id: selectedRel.id,
+                          is_directed: e.target.checked,
+                        })
+                      }
+                    />
+                    {t('archi.directedAssociation')}
+                  </label>
+                )}
+
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     type="button"
@@ -966,6 +1172,28 @@ export const Inspector: React.FC<InspectorProps> = ({
                     <div className="mono" style={{ fontSize: 11.5, color: '#94A3B8' }}>
                       {t('inspector.kind')}: {diagram.kind} · {t('inspector.nodes')}: {diagram.nodes.length} · {t('inspector.edges')}: {diagram.edges.length}
                     </div>
+                    {diagram.kind === 'archimate_view' && (
+                      <div>
+                        <div className="section-label">{t('archi.viewpoint')}</div>
+                        <select
+                          className="input-dark"
+                          value={diagram.viewpoint ?? 'total'}
+                          onChange={(e) =>
+                            onExecuteCommand({
+                              kind: 'set_diagram_viewpoint',
+                              diagram_id: diagram.id,
+                              viewpoint: (e.target.value || null) as ArchiViewpoint | null,
+                            })
+                          }
+                        >
+                          {ARCHI_VIEWPOINTS.map((vp) => (
+                            <option key={vp.id} value={vp.id}>
+                              {locale === 'sk' ? vp.labelSk : vp.labelEn}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       <button
                         type="button"

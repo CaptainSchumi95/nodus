@@ -4,6 +4,14 @@ use std::process::Command as StdCommand;
 use std::sync::Arc;
 
 use base64::Engine as _;
+use nodus_core::archimate::matrix::allowed_relations;
+use nodus_core::archimate::report::{
+    export_archimate_html_report, export_archimate_markdown_report,
+};
+use nodus_core::archimate::xml::{
+    export_archimate_exchange, export_archimate_native, import_archimate_xml,
+};
+use nodus_core::archimate::{ArchiConcept, ArchiRelationKind, ProjectMode};
 use nodus_core::command::{ActorTag, AiAttribution, Command, CommandOutcome};
 use nodus_core::diagram::DiagramKind;
 use nodus_core::dsl;
@@ -11,6 +19,7 @@ use nodus_core::export::{export_plantuml, export_svg, SvgTheme};
 use nodus_core::git::{self, GitCommitInfo, GitStatusReport, VisualDiffReport};
 use nodus_core::linter::{apply_quick_fix, run_linter, Diagnostic, QuickFix};
 use nodus_core::model::{slugify, Project, XRayImpact};
+use nodus_core::storage::archimate_showcase::init_archimate_showcase_workspace;
 use nodus_core::storage::showcase::init_showcase_workspace;
 use nodus_core::storage::{list_workspace_files, load_project, save_project};
 use nodus_mcp::{AiLogEntry, SharedEngine};
@@ -142,6 +151,7 @@ pub async fn open_workspace(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn create_workspace(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -150,12 +160,14 @@ pub async fn create_workspace(
     description: Option<String>,
     showcase: bool,
     initial_diagram: Option<DiagramKind>,
+    mode: Option<ProjectMode>,
 ) -> Result<AppStateSnapshot, String> {
     let trimmed_name = if name.trim().is_empty() {
         "Nodus Project".to_string()
     } else {
         name.trim().to_string()
     };
+    let studio_mode = mode.unwrap_or(ProjectMode::Modeling);
 
     let dir = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => PathBuf::from(p),
@@ -173,10 +185,18 @@ pub async fn create_workspace(
     };
 
     let project = if showcase {
-        init_showcase_workspace(&dir).map_err(|e| e.to_string())?
+        if studio_mode == ProjectMode::ArchiMate {
+            init_archimate_showcase_workspace(&dir).map_err(|e| e.to_string())?
+        } else {
+            init_showcase_workspace(&dir).map_err(|e| e.to_string())?
+        }
     } else {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut p = Project::new(&trimmed_name);
+        let mut p = if studio_mode == ProjectMode::ArchiMate {
+            Project::new_archimate(&trimmed_name)
+        } else {
+            Project::new(&trimmed_name)
+        };
         if let Some(desc) = description {
             p.description = desc.trim().to_string();
         }
@@ -187,6 +207,8 @@ pub async fn create_workspace(
                 DiagramKind::Sequence => "Sequence Diagram",
                 DiagramKind::Bpmn => "BPMN Process",
                 DiagramKind::ErikssonPenker => "Eriksson-Penker Process",
+                DiagramKind::ArchiMateView => "Architecture View",
+                DiagramKind::ArchiMateSketch => "Architecture Sketch",
             };
             let d = nodus_core::diagram::Diagram::new(diag_name, kind, slugify(diag_name));
             let did = d.id;
@@ -373,6 +395,88 @@ pub async fn export_plantuml_cmd(
 ) -> Result<String, String> {
     let st = state.engine.read().await;
     export_plantuml(st.bus.project(), diagram_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_valid_archimate_relations(
+    source_concept: ArchiConcept,
+    target_concept: ArchiConcept,
+) -> Result<Vec<ArchiRelationKind>, String> {
+    Ok(allowed_relations(source_concept, target_concept))
+}
+
+#[tauri::command]
+pub async fn import_archimate_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+    target_dir: Option<String>,
+) -> Result<AppStateSnapshot, String> {
+    let xml = std::fs::read_to_string(&file_path)
+        .map_err(|e| format!("failed to read ArchiMate file '{file_path}': {e}"))?;
+    let project = import_archimate_xml(&xml).map_err(|e| e.to_string())?;
+    let base_slug = slugify(&project.name);
+
+    let dir = match target_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let base_root = state.app_data_dir.join("projects");
+            let safe_slug = if base_slug.is_empty() {
+                "archimate_import".to_string()
+            } else {
+                base_slug
+            };
+            let mut candidate = base_root.join(&safe_slug);
+            let mut idx = 2usize;
+            while candidate.exists() {
+                candidate = base_root.join(format!("{safe_slug}-{idx}"));
+                idx += 1;
+            }
+            candidate
+        }
+    };
+
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    save_project(&project, &dir).map_err(|e| e.to_string())?;
+    git::git_init(&dir).map_err(|e| e.to_string())?;
+    let _ = git::git_commit(&dir, "feat: import ArchiMate model");
+
+    {
+        let mut st = state.engine.write().await;
+        st.workspace_dir = Some(dir.clone());
+        st.execute(ActorTag::System, Command::ReplaceProject { project })
+            .map_err(|e| e.to_string())?;
+    }
+    restart_watcher(&app, &state, dir).await?;
+    Ok(build_snapshot(&state.engine).await)
+}
+
+#[tauri::command]
+pub async fn export_archimate_xml_cmd(
+    state: State<'_, AppState>,
+    format: String,
+) -> Result<String, String> {
+    let st = state.engine.read().await;
+    match format.trim().to_lowercase().as_str() {
+        "exchange" | "opengroup" => {
+            export_archimate_exchange(st.bus.project()).map_err(|e| e.to_string())
+        }
+        _ => export_archimate_native(st.bus.project()).map_err(|e| e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn export_archimate_report_cmd(
+    state: State<'_, AppState>,
+    format: String,
+) -> Result<String, String> {
+    let st = state.engine.read().await;
+    match format.trim().to_lowercase().as_str() {
+        "markdown" | "md" => {
+            export_archimate_markdown_report(st.bus.project()).map_err(|e| e.to_string())
+        }
+        _ => export_archimate_html_report(st.bus.project()).map_err(|e| e.to_string()),
+    }
 }
 
 #[tauri::command]

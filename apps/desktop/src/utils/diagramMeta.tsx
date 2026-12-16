@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeftRight, Compass, Table2, Users, Workflow } from 'lucide-react';
+import { ArrowLeftRight, Compass, Layers, PenTool, Table2, Users, Workflow } from 'lucide-react';
 import type { DiagramKind } from '../types/nodus';
 
 export function diagramKindColor(kind: DiagramKind): string {
@@ -13,6 +13,10 @@ export function diagramKindColor(kind: DiagramKind): string {
     case 'bpmn':
       return '#34D399';
     case 'eriksson_penker':
+      return '#F59E0B';
+    case 'archimate_view':
+      return '#38BDF8';
+    case 'archimate_sketch':
       return '#F59E0B';
   }
 }
@@ -30,5 +34,9 @@ export function renderDiagramIcon(kind: DiagramKind, size = 13): React.ReactNode
       return <Workflow size={size} color={color} style={{ flexShrink: 0 }} />;
     case 'eriksson_penker':
       return <Compass size={size} color={color} style={{ flexShrink: 0 }} />;
+    case 'archimate_view':
+      return <Layers size={size} color={color} style={{ flexShrink: 0 }} />;
+    case 'archimate_sketch':
+      return <PenTool size={size} color={color} style={{ flexShrink: 0 }} />;
   }
 }

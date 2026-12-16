@@ -1,48 +1,63 @@
 import React, { useEffect, useState } from 'react';
 import { LayoutTemplate, X } from 'lucide-react';
+import { ARCHI_VIEWPOINTS } from '../canvas/archimate';
 import { useI18n } from '../i18n';
 import { getLocalizedDiagramCatalog } from '../i18n/palette';
-import type { DiagramKind, Package } from '../types/nodus';
+import type { ArchiViewpoint, DiagramKind, Package, ProjectMode } from '../types/nodus';
 
 interface NewDiagramModalProps {
   open: boolean;
+  projectMode?: ProjectMode;
   initialKind?: DiagramKind;
   packages: Package[];
-  onCreate: (name: string, kind: DiagramKind) => void;
+  onCreate: (name: string, kind: DiagramKind, viewpoint?: ArchiViewpoint | null) => void;
   onClose: () => void;
 }
 
 export const NewDiagramModal: React.FC<NewDiagramModalProps> = ({
   open,
-  initialKind = 'class',
+  projectMode = 'modeling',
+  initialKind,
   packages,
   onCreate,
   onClose,
 }) => {
   const { locale, t } = useI18n();
   const catalog = getLocalizedDiagramCatalog(locale);
-  const [selectedKind, setSelectedKind] = useState<DiagramKind>(initialKind);
+  const defaultKind: DiagramKind =
+    initialKind ?? (projectMode === 'archimate' ? 'archimate_view' : 'class');
+  const [selectedKind, setSelectedKind] = useState<DiagramKind>(defaultKind);
   const [name, setName] = useState('Class Diagram');
   const [ownerPkgId, setOwnerPkgId] = useState<string>('');
+  const [viewpoint, setViewpoint] = useState<ArchiViewpoint>('layered');
+  const [showAllNotations, setShowAllNotations] = useState(false);
 
   useEffect(() => {
     if (open) {
       const cat = getLocalizedDiagramCatalog(locale);
-      setSelectedKind(initialKind);
-      const info = cat.find((d) => d.kind === initialKind);
+      const nextDefault: DiagramKind =
+        initialKind ?? (projectMode === 'archimate' ? 'archimate_view' : 'class');
+      setSelectedKind(nextDefault);
+      const info = cat.find((d) => d.kind === nextDefault);
       setName(info?.defaultName ?? 'Diagram');
       setOwnerPkgId(packages[0]?.id ?? '');
+      setViewpoint('layered');
+      setShowAllNotations(false);
     }
-  }, [open, initialKind, packages, locale]);
+  }, [open, initialKind, projectMode, packages, locale]);
 
   if (!open) return null;
 
   const activeInfo = catalog.find((d) => d.kind === selectedKind) ?? catalog[0]!;
-  const groups: Array<'UML 2.5' | 'BPMN 2.0' | 'Business Modeling'> = [
-    'UML 2.5',
-    'BPMN 2.0',
-    'Business Modeling',
-  ];
+  const allGroups: Array<'ArchiMate 3.2' | 'UML 2.5' | 'BPMN 2.0' | 'Business Modeling'> =
+    projectMode === 'archimate'
+      ? showAllNotations
+        ? ['ArchiMate 3.2', 'UML 2.5', 'BPMN 2.0', 'Business Modeling']
+        : ['ArchiMate 3.2']
+      : showAllNotations
+        ? ['UML 2.5', 'BPMN 2.0', 'Business Modeling', 'ArchiMate 3.2']
+        : ['UML 2.5', 'BPMN 2.0', 'Business Modeling'];
+  const groups = allGroups;
 
   const handleSelectKind = (kind: DiagramKind) => {
     const prevDefault = activeInfo.defaultName;
@@ -55,7 +70,11 @@ export const NewDiagramModal: React.FC<NewDiagramModalProps> = ({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    onCreate(name.trim() || activeInfo.defaultName, selectedKind);
+    onCreate(
+      name.trim() || activeInfo.defaultName,
+      selectedKind,
+      selectedKind === 'archimate_view' ? viewpoint : null,
+    );
     onClose();
   };
 
@@ -107,6 +126,14 @@ export const NewDiagramModal: React.FC<NewDiagramModalProps> = ({
                   })}
               </div>
             ))}
+            <button
+              type="button"
+              className="pill-btn"
+              style={{ width: '100%', justifyContent: 'center', marginTop: 6, fontSize: 10.5 }}
+              onClick={() => setShowAllNotations((v) => !v)}
+            >
+              {showAllNotations ? t('archi.filterModeNotations') : t('archi.showAllNotations')}
+            </button>
           </div>
 
           <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -136,6 +163,23 @@ export const NewDiagramModal: React.FC<NewDiagramModalProps> = ({
                 </select>
               </div>
             </div>
+
+            {selectedKind === 'archimate_view' && (
+              <div>
+                <div className="section-label">{t('archi.viewpoint')}</div>
+                <select
+                  className="input-dark"
+                  value={viewpoint}
+                  onChange={(e) => setViewpoint(e.target.value as ArchiViewpoint)}
+                >
+                  {ARCHI_VIEWPOINTS.map((vp) => (
+                    <option key={vp.id} value={vp.id}>
+                      {locale === 'sk' ? vp.labelSk : vp.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <div className="section-label">{t('newDiagram.preview')}</div>
@@ -255,6 +299,33 @@ const DiagramMiniPreview: React.FC<{ kind: DiagramKind }> = ({ kind }) => {
           <line x1="82" y1="60" x2="104" y2="60" stroke="#64748B" strokeWidth="1.3" />
           <line x1="214" y1="60" x2="236" y2="60" stroke="#64748B" strokeWidth="1.3" />
           <line x1="158" y1="30" x2="158" y2="40" stroke="#64748B" strokeDasharray="3 2" />
+        </svg>
+      );
+    case 'archimate_view':
+      return (
+        <svg width="320" height="120" viewBox="0 0 320 120">
+          <rect x="20" y="10" width="90" height="24" rx="4" fill="#161C28" stroke="#F59E0B" strokeWidth="1.3" />
+          <text x="65" y="25" textAnchor="middle" fill="#F1F5F9" fontSize="9.5">Strategy Goal</text>
+          <rect x="130" y="10" width="168" height="24" rx="8" fill="#161C28" stroke="#EAB308" strokeWidth="1.3" />
+          <text x="214" y="25" textAnchor="middle" fill="#F1F5F9" fontSize="9.5">Business Process</text>
+          <rect x="44" y="48" width="232" height="26" rx="4" fill="#161C28" stroke="#38BDF8" strokeWidth="1.3" />
+          <text x="160" y="65" textAnchor="middle" fill="#38BDF8" fontSize="10" fontWeight="700">Application Service</text>
+          <polygon points="48,90 54,84 276,84 276,106 270,112 48,112" fill="#161C28" stroke="#34D399" strokeWidth="1.3" />
+          <text x="162" y="102" textAnchor="middle" fill="#34D399" fontSize="9.5">Cloud Node</text>
+          <line x1="160" y1="48" x2="214" y2="34" stroke="#64748B" strokeWidth="1.2" />
+          <line x1="160" y1="84" x2="160" y2="74" stroke="#64748B" strokeDasharray="3 2" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'archimate_sketch':
+      return (
+        <svg width="320" height="120" viewBox="0 0 320 120">
+          <rect x="18" y="14" width="124" height="92" rx="5" fill="#111620" stroke="#64748B" strokeDasharray="4 3" />
+          <text x="28" y="28" fill="#94A3B8" fontSize="9">GROUP</text>
+          <polygon points="32,38 118,38 128,48 128,94 32,94" fill="#262012" stroke="#F59E0B" strokeWidth="1.3" />
+          <text x="80" y="68" textAnchor="middle" fill="#F1F5F9" fontSize="10">Idea Sticky</text>
+          <polygon points="172,30 278,30 288,40 288,92 172,92" fill="#102432" stroke="#38BDF8" strokeWidth="1.3" />
+          <text x="230" y="64" textAnchor="middle" fill="#F1F5F9" fontSize="10">Next Action</text>
+          <line x1="128" y1="64" x2="172" y2="64" stroke="#64748B" strokeWidth="1.4" />
         </svg>
       );
   }

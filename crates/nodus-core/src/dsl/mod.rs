@@ -1,3 +1,4 @@
+pub mod archimate;
 pub mod class;
 pub mod sequence;
 pub mod signature;
@@ -19,6 +20,7 @@ pub fn format_diagram_dsl(project: &Project, diagram_id: Uuid) -> Result<String>
     match diagram.kind {
         DiagramKind::Sequence => sequence::format_sequence_dsl(project, diagram_id),
         DiagramKind::Class => class::format_class_dsl(project, diagram_id),
+        DiagramKind::ArchiMateView => archimate::format_archimate_dsl(project, diagram_id),
         other => Err(NodusError::Validation(format!(
             "{} diagrams do not support Live Split DSL",
             other.label()
@@ -42,6 +44,9 @@ pub fn apply_diagram_dsl(
     match kind {
         DiagramKind::Sequence => sequence::apply_sequence_dsl(project, diagram_id, source, actor),
         DiagramKind::Class => class::apply_class_dsl(project, diagram_id, source, actor),
+        DiagramKind::ArchiMateView => {
+            archimate::apply_archimate_dsl(project, diagram_id, source, actor)
+        }
         other => Err(NodusError::Validation(format!(
             "{} diagrams do not support Live Split DSL",
             other.label()

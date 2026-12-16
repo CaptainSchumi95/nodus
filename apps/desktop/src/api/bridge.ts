@@ -1,5 +1,8 @@
 import type {
   AppStateSnapshot,
+  ArchiConcept,
+  ArchiRelationKind,
+  ArchiViewpoint,
   AuthStatus,
   CommandOutcome,
   CopilotConfig,
@@ -13,6 +16,7 @@ import type {
   McpClientStatus,
   McpCommandInfo,
   ModelOption,
+  ProjectMode,
   QuickFix,
   VisualDiffReport,
   XRayImpact,
@@ -102,6 +106,7 @@ export async function createWorkspace(opts: {
   description?: string;
   showcase: boolean;
   initialDiagram?: DiagramKind | null;
+  mode?: ProjectMode | null;
 }): Promise<AppStateSnapshot> {
   return tauriInvoke('create_workspace', {
     path: opts.path ?? null,
@@ -109,6 +114,7 @@ export async function createWorkspace(opts: {
     description: opts.description ?? null,
     showcase: opts.showcase,
     initialDiagram: opts.initialDiagram ?? null,
+    mode: opts.mode ?? null,
   });
 }
 
@@ -188,6 +194,61 @@ export async function exportPlantuml(diagramId: string): Promise<string> {
   if (isTauri()) return tauriInvoke('export_plantuml_cmd', { diagramId });
   const res = await httpRpc<{ plantuml: string }>('export_plantuml', { diagram_id: diagramId });
   return res.plantuml;
+}
+
+export async function getValidArchimateRelations(
+  sourceConcept: ArchiConcept,
+  targetConcept: ArchiConcept,
+): Promise<ArchiRelationKind[]> {
+  if (isTauri()) {
+    return tauriInvoke('get_valid_archimate_relations', { sourceConcept, targetConcept });
+  }
+  const res = await httpRpc<{ relations: Array<{ slug: ArchiRelationKind }> }>(
+    'get_valid_archimate_relations',
+    { source: sourceConcept, target: targetConcept },
+  );
+  return res.relations.map((r) => r.slug);
+}
+
+export async function setProjectMode(mode: ProjectMode): Promise<CommandOutcome> {
+  return executeCommand({ kind: 'set_project_mode', mode }, 'human');
+}
+
+export async function setDiagramViewpoint(
+  diagramId: string,
+  viewpoint: ArchiViewpoint | null,
+): Promise<CommandOutcome> {
+  return executeCommand({ kind: 'set_diagram_viewpoint', diagram_id: diagramId, viewpoint }, 'human');
+}
+
+export async function importArchimateFile(
+  filePath: string,
+  targetDir?: string | null,
+): Promise<AppStateSnapshot> {
+  return tauriInvoke('import_archimate_file', {
+    filePath,
+    targetDir: targetDir ?? null,
+  });
+}
+
+export async function exportArchimateXml(format: 'native' | 'exchange'): Promise<string> {
+  return tauriInvoke('export_archimate_xml_cmd', { format });
+}
+
+export async function exportArchimateReport(format: 'html' | 'markdown'): Promise<string> {
+  return tauriInvoke('export_archimate_report_cmd', { format });
+}
+
+export async function pickOpenFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null> {
+  if (!isTauri()) return null;
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: 'Import Model File',
+    filters,
+  });
+  return typeof selected === 'string' ? selected : null;
 }
 
 export async function runPythonScript(relPath: string): Promise<string> {

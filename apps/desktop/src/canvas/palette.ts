@@ -1,4 +1,5 @@
 import type { ActiveTool, DiagramKind, RelationKind } from '../types/nodus';
+import { ARCHI_CONCEPT_MAP, ARCHI_LAYER_MAP, ARCHI_RELATIONS } from './archimate';
 
 export interface ToolSpec {
   tool: ActiveTool;
@@ -23,13 +24,29 @@ export interface RelationOption {
 
 export interface DiagramTypeInfo {
   kind: DiagramKind;
-  group: 'UML 2.5' | 'BPMN 2.0' | 'Business Modeling';
+  group: 'UML 2.5' | 'BPMN 2.0' | 'Business Modeling' | 'ArchiMate 3.2';
   title: string;
   defaultName: string;
   description: string;
 }
 
 export const DIAGRAM_TYPE_CATALOG: DiagramTypeInfo[] = [
+  {
+    kind: 'archimate_view',
+    group: 'ArchiMate 3.2',
+    title: 'ArchiMate 3.2 View',
+    defaultName: 'Layered Architecture View',
+    description:
+      'Full ArchiMate 3.2 layered modeling across Strategy, Business, Application, Technology, Physical, Motivation, and Implementation.',
+  },
+  {
+    kind: 'archimate_sketch',
+    group: 'ArchiMate 3.2',
+    title: 'Architecture Sketch',
+    defaultName: 'Architecture Sketch',
+    description:
+      'Freeform architecture whiteboard with sticky notes, groups, and lightweight connections for early workshops.',
+  },
   {
     kind: 'class',
     group: 'UML 2.5',
@@ -109,6 +126,21 @@ export const RELATION_OPTIONS: Record<DiagramKind, RelationOption[]> = {
     { kind: 'ep_control', label: '<<control>>', description: 'Rule or policy governing the process' },
     { kind: 'ep_achieve', label: '<<achieve>>', description: 'Goal satisfied by executing the process (dashed)' },
     { kind: 'ep_supply', label: '<<supply>>', description: 'People or IT system supporting the process' },
+    { kind: 'note_link', label: 'Note Link', description: 'Attaches a Note annotation' },
+  ],
+  archimate_view: [
+    ...ARCHI_RELATIONS.map((r) => ({
+      kind: r.relationKind,
+      label: r.labelEn,
+      description: r.hintEn,
+    })),
+    { kind: 'note_link', label: 'Note Link', description: 'Attaches a Note annotation' },
+  ],
+  archimate_sketch: [
+    { kind: 'archi_association', label: 'Association', description: 'Freeform link between sketch cards' },
+    { kind: 'archi_flow', label: 'Flow', description: 'Directional flow arrow between steps or concepts' },
+    { kind: 'archi_triggering', label: 'Triggering', description: 'Causal sequence arrow' },
+    { kind: 'archi_influence', label: 'Influence', description: 'Dashed influence arrow' },
     { kind: 'note_link', label: 'Note Link', description: 'Attaches a Note annotation' },
   ],
 };
@@ -336,6 +368,84 @@ export function getDockTools(kind: DiagramKind): ToolSpec[] {
           description: 'Supporting team / role resource',
           accent: '#4F8CFF',
           hint: 'EP PEOPLE · Click on canvas to place · Esc to cancel',
+        },
+      ];
+    case 'archimate_view':
+      return [
+        {
+          tool: 'magic_connect',
+          label: 'Magic Connector',
+          shortLabel: 'Magic',
+          description: 'Auto-suggests valid ArchiMate 3.2 relationships between source and target',
+          accent: '#38BDF8',
+          hint: 'MAGIC CONNECTOR · Drag from source to target element · Esc to cancel',
+        },
+        {
+          tool: 'create_archi_business_process',
+          label: 'Business Process',
+          shortLabel: 'B.Process',
+          description: ARCHI_CONCEPT_MAP.business_process.hintEn,
+          accent: ARCHI_LAYER_MAP.business.accent,
+          hint: 'BUSINESS PROCESS · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_archi_business_service',
+          label: 'Business Service',
+          shortLabel: 'B.Service',
+          description: ARCHI_CONCEPT_MAP.business_service.hintEn,
+          accent: ARCHI_LAYER_MAP.business.accent,
+          hint: 'BUSINESS SERVICE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_archi_application_component',
+          label: 'Application Component',
+          shortLabel: 'App Comp',
+          description: ARCHI_CONCEPT_MAP.application_component.hintEn,
+          accent: ARCHI_LAYER_MAP.application.accent,
+          hint: 'APPLICATION COMPONENT · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_archi_application_service',
+          label: 'Application Service',
+          shortLabel: 'App Svc',
+          description: ARCHI_CONCEPT_MAP.application_service.hintEn,
+          accent: ARCHI_LAYER_MAP.application.accent,
+          hint: 'APPLICATION SERVICE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_archi_node',
+          label: 'Node',
+          shortLabel: 'Node',
+          description: ARCHI_CONCEPT_MAP.node.hintEn,
+          accent: ARCHI_LAYER_MAP.technology.accent,
+          hint: 'TECHNOLOGY NODE · Click on canvas to place · Esc to cancel',
+        },
+      ];
+    case 'archimate_sketch':
+      return [
+        {
+          tool: 'create_sketch_sticky',
+          label: 'Sticky Note',
+          shortLabel: 'Sticky',
+          description: 'Color-coded workshop sticky note',
+          accent: '#F59E0B',
+          hint: 'STICKY NOTE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_sketch_group',
+          label: 'Sketch Group',
+          shortLabel: 'Group',
+          description: 'Dashed frame grouping related sketch items',
+          accent: '#94A3B8',
+          hint: 'SKETCH GROUP · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'magic_connect',
+          label: 'Magic Connector',
+          shortLabel: 'Magic',
+          description: 'Connects elements or sketch cards',
+          accent: '#38BDF8',
+          hint: 'MAGIC CONNECTOR · Drag from source to target · Esc to cancel',
         },
       ];
   }
@@ -598,6 +708,24 @@ export function getPaletteSections(kind: DiagramKind): PaletteSection[] {
         linkSection,
         { title: 'Common', items: [noteItem] },
       ];
+    case 'archimate_view':
+      return [
+        {
+          title: 'ArchiMate Core',
+          items: getDockTools('archimate_view'),
+        },
+        linkSection,
+        { title: 'Common', items: [noteItem] },
+      ];
+    case 'archimate_sketch':
+      return [
+        {
+          title: 'Architecture Sketch',
+          items: getDockTools('archimate_sketch'),
+        },
+        linkSection,
+        { title: 'Common', items: [noteItem] },
+      ];
   }
 }
 
@@ -607,9 +735,19 @@ export function findToolHint(
   relationKind: RelationKind,
 ): string | null {
   if (tool === 'select' || tool === 'pan') return null;
+  if (tool === 'magic_connect') {
+    return 'MAGIC CONNECTOR · Drag from source to target to choose a valid ArchiMate 3.2 relationship · Esc to cancel';
+  }
   if (tool === 'connect') {
     const opt = RELATION_OPTIONS[kind].find((r) => r.kind === relationKind);
     return `${(opt?.label ?? relationKind).toUpperCase()} · Drag from source node to target node · Esc to cancel`;
+  }
+  if (tool.startsWith('create_archi_')) {
+    const slug = tool.slice('create_archi_'.length) as keyof typeof ARCHI_CONCEPT_MAP;
+    const meta = ARCHI_CONCEPT_MAP[slug];
+    if (meta) {
+      return `${meta.labelEn.toUpperCase()} · Click on canvas (or inside a container) to place · Esc to cancel`;
+    }
   }
   for (const sec of getPaletteSections(kind)) {
     const found = sec.items.find((i) => i.tool === tool);

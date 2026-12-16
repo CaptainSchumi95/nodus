@@ -1,3 +1,4 @@
+use crate::archimate::{matrix::is_valid_relation, ArchiRelationKind};
 use crate::model::{
     BpmnEventKind, Element, ElementKind, EpResourceKind, Project, Relation, RelationKind,
 };
@@ -236,6 +237,55 @@ pub fn validate_relation(project: &Project, relation: &Relation) -> Result<()> {
                 return Err(NodusError::Validation(
                     "EP Supply requires a People/System EpResource targeting an EpProcess".into(),
                 ));
+            }
+        }
+        RelationKind::ArchiComposition
+        | RelationKind::ArchiAggregation
+        | RelationKind::ArchiAssignment
+        | RelationKind::ArchiRealization
+        | RelationKind::ArchiServing
+        | RelationKind::ArchiAccess
+        | RelationKind::ArchiInfluence
+        | RelationKind::ArchiAssociation
+        | RelationKind::ArchiTriggering
+        | RelationKind::ArchiFlow
+        | RelationKind::ArchiSpecialization => {
+            if same_node {
+                return Err(NodusError::Validation(format!(
+                    "{} cannot target the same element",
+                    relation.kind.label()
+                )));
+            }
+            let Some(archi_rel) = ArchiRelationKind::from_relation_kind(relation.kind) else {
+                return Err(NodusError::Validation("unknown ArchiMate relation".into()));
+            };
+            match (&source.kind, &target.kind) {
+                (ElementKind::ArchiMate { concept: s }, ElementKind::ArchiMate { concept: d }) => {
+                    if !is_valid_relation(*s, *d, archi_rel) {
+                        return Err(NodusError::Validation(format!(
+                            "ArchiMate {} is not permitted between {} and {}",
+                            archi_rel.label(),
+                            s.label(),
+                            d.label()
+                        )));
+                    }
+                }
+                (
+                    ElementKind::SketchSticky { .. }
+                    | ElementKind::SketchGroup
+                    | ElementKind::Actor
+                    | ElementKind::ArchiMate { .. },
+                    ElementKind::SketchSticky { .. }
+                    | ElementKind::SketchGroup
+                    | ElementKind::Actor
+                    | ElementKind::ArchiMate { .. },
+                ) if archi_rel == ArchiRelationKind::Association => {}
+                _ => {
+                    return Err(NodusError::Validation(format!(
+                        "{} requires compatible ArchiMate endpoints",
+                        archi_rel.label()
+                    )));
+                }
             }
         }
     }

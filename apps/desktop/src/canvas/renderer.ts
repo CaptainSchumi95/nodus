@@ -8,6 +8,7 @@ import type {
   Project,
   RelationKind,
 } from '../types/nodus';
+import { ARCHI_CONCEPT_MAP, allowsConceptInViewpoint } from './archimate';
 import {
   computeDiagramBounds,
   computeEdgePolyline,
@@ -140,6 +141,7 @@ export class NodusCanvasEngine {
   private spacePanning = false;
   private hoveredHandle: ResizeHandle | null = null;
   private hoveredConnectPort: { nodeId: string; side: 'top' | 'right' | 'bottom' | 'left' } | null = null;
+  private dropHighlightNodeId: string | null = null;
 
   constructor(canvas: HTMLCanvasElement, callbacks: CanvasCallbacks) {
     this.canvas = canvas;
@@ -511,18 +513,22 @@ export class NodusCanvasEngine {
             return -20;
           case 'swimlane':
             return -15;
+          case 'sketch_group':
+            return -12;
           case 'system_boundary':
           case 'package_node':
             return -10;
           case 'combined_fragment':
             return -5;
+          case 'archimate':
+            return ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike ? -8 : 0;
           case 'bpmn_event':
             return el.kind.data.event_kind === 'boundary' ? 10 : 0;
           default:
             return 0;
         }
       };
-      return rank(a) - rank(b) || a.z_index - b.z_index;
+      return rank(a) - rank(b) || this.nodeDepth(a.id) - this.nodeDepth(b.id) || a.z_index - b.z_index;
     });
 
     const isContainer = (el: Element): boolean =>
@@ -530,7 +536,9 @@ export class NodusCanvasEngine {
       el.kind.type === 'swimlane' ||
       el.kind.type === 'system_boundary' ||
       el.kind.type === 'package_node' ||
-      el.kind.type === 'combined_fragment';
+      el.kind.type === 'combined_fragment' ||
+      el.kind.type === 'sketch_group' ||
+      (el.kind.type === 'archimate' && Boolean(ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike));
 
     const parallelOffsets = computeParallelEdgeOffsets(diagram, project.relations);
 
@@ -871,6 +879,15 @@ export class NodusCanvasEngine {
       const src = nodeByEl.get(rel.source_id);
       const dst = nodeByEl.get(rel.target_id);
       if (!src || !dst) continue;
+      if (
+        (rel.kind === 'archi_composition' ||
+          rel.kind === 'archi_aggregation' ||
+          rel.kind === 'archi_assignment' ||
+          rel.kind === 'archi_realization') &&
+        (dst.parent_node_id === src.id || src.parent_node_id === dst.id)
+      ) {
+        continue;
+      }
 
       let colorOverride: string | undefined;
       let opacity = 1;
@@ -923,18 +940,35 @@ export class NodusCanvasEngine {
 
   private computeNodeStyle(node: DiagramNode, el: Element): NodeVisualStyle {
     const isSelected = this.overlay.selectedNodeIds.includes(node.id);
-    const isContainer =
-      el.kind.type === 'pool' ||
-      el.kind.type === 'swimlane' ||
-      el.kind.type === 'system_boundary' ||
-      el.kind.type === 'package_node';
+    const isContainer = this.isContainerElement(el);
+    const isContainerParent = Boolean(this.diagram?.nodes.some((n) => n.parent_node_id === node.id));
+    const dropHighlight = this.dropHighlightNodeId === node.id;
+    const archimateColorStyle = this.prefs.archimateColorStyle ?? 'nodus_dark';
+    const outsideViewpoint =
+      el.kind.type === 'archimate' &&
+      Boolean(this.diagram?.viewpoint) &&
+      !allowsConceptInViewpoint(this.diagram?.viewpoint, el.kind.data.concept) &&
+      !isSelected &&
+      this.overlay.hoveredNodeId !== node.id;
 
     // Zen spotlight
     if (this.overlay.zenMode && this.overlay.zenFocusElementIds.length > 0) {
       if (this.overlay.zenFocusElementIds.includes(el.id)) {
-        return { borderColor: THEME.cobalt, glowColor: THEME.cobaltGlow, opacity: 1 };
+        return {
+          borderColor: THEME.cobalt,
+          glowColor: THEME.cobaltGlow,
+          opacity: 1,
+          archimateColorStyle,
+          isContainerParent,
+          dropHighlight,
+        };
       }
-      return { opacity: isContainer ? 0.45 : 0.24 };
+      return {
+        opacity: isContainer ? 0.45 : 0.24,
+        archimateColorStyle,
+        isContainerParent,
+        dropHighlight,
+      };
     }
 
     // X-Ray overlay
@@ -996,10 +1030,73 @@ export class NodusCanvasEngine {
         glowColor: THEME.cobaltGlow,
         badgeText: showYou ? 'YOU' : undefined,
         badgeColor: showYou ? THEME.cobalt : undefined,
+        archimateColorStyle,
+        isContainerParent,
+        dropHighlight,
       };
     }
 
-    return {};
+    return {
+      archimateColorStyle,
+      isContainerParent,
+      dropHighlight,
+      opacity: outsideViewpoint ? 0.36 : 1,
+    };
+  }
+
+  private nodeDepth(nodeId: string): number {
+    if (!this.diagram) return 0;
+    let d = 0;
+    let curId: string | null = nodeId;
+    let guard = 0;
+    while (curId && guard < 16) {
+      guard += 1;
+      const n = this.diagram.nodes.find((x) => x.id === curId);
+      if (!n?.parent_node_id) break;
+      d += 1;
+      curId = n.parent_node_id;
+    }
+    return d;
+  }
+
+  private isArchiNestableContainer(el: Element | undefined): boolean {
+    if (!el) return false;
+    if (el.kind.type === 'sketch_group') return true;
+    if (el.kind.type === 'archimate') {
+      return Boolean(ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike);
+    }
+    return false;
+  }
+
+  private collectDescendants(rootIds: string[]): string[] {
+    if (!this.diagram) return [];
+    const seen = new Set(rootIds);
+    const out: string[] = [];
+    let added = true;
+    while (added) {
+      added = false;
+      for (const n of this.diagram.nodes) {
+        if (n.parent_node_id && seen.has(n.parent_node_id) && !seen.has(n.id)) {
+          seen.add(n.id);
+          out.push(n.id);
+          added = true;
+        }
+      }
+    }
+    return out;
+  }
+
+  private findContainerTargetAt(world: Point, excludeIds: Set<string>): DiagramNode | null {
+    if (!this.diagram || !this.project) return null;
+    const candidates = [...this.diagram.nodes]
+      .filter((n) => {
+        if (excludeIds.has(n.id)) return false;
+        const el = this.project?.elements[n.element_id];
+        if (!this.isArchiNestableContainer(el)) return false;
+        return world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height;
+      })
+      .sort((a, b) => this.nodeDepth(b.id) - this.nodeDepth(a.id) || b.z_index - a.z_index);
+    return candidates[0] ?? null;
   }
 
   private screenToWorld(clientX: number, clientY: number): Point {
@@ -1017,8 +1114,29 @@ export class NodusCanvasEngine {
       el.kind.type === 'swimlane' ||
       el.kind.type === 'system_boundary' ||
       el.kind.type === 'package_node' ||
-      el.kind.type === 'combined_fragment'
+      el.kind.type === 'combined_fragment' ||
+      el.kind.type === 'sketch_group' ||
+      (el.kind.type === 'archimate' && Boolean(ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike))
     );
+  }
+
+  private isChromeOnlyContainer(node: DiagramNode, el: Element | undefined): boolean {
+    if (!el) return false;
+    if (
+      el.kind.type === 'pool' ||
+      el.kind.type === 'swimlane' ||
+      el.kind.type === 'system_boundary' ||
+      el.kind.type === 'package_node' ||
+      el.kind.type === 'combined_fragment' ||
+      el.kind.type === 'sketch_group'
+    ) {
+      return true;
+    }
+    if (el.kind.type === 'archimate' && ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike) {
+      const hasChildren = Boolean(this.diagram?.nodes.some((n) => n.parent_node_id === node.id));
+      return hasChildren || el.kind.data.concept === 'grouping' || el.kind.data.concept === 'location';
+    }
+    return false;
   }
 
   private hitTestContainerChrome(world: Point, node: DiagramNode, el: Element): boolean {
@@ -1043,19 +1161,20 @@ export class NodusCanvasEngine {
 
   private hitTestNode(world: Point, containersByChromeOnly = false): DiagramNode | null {
     if (!this.diagram || !this.project) return null;
-    // Check non-containers first (topmost in reverse order), then containers
-    const rev = [...this.diagram.nodes].reverse();
+    const rev = [...this.diagram.nodes].sort(
+      (a, b) => this.nodeDepth(b.id) - this.nodeDepth(a.id) || b.z_index - a.z_index,
+    );
     for (const n of rev) {
       const el = this.project.elements[n.element_id];
-      const isCont = this.isContainerElement(el);
-      if (!isCont && world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
+      const isChromeCont = this.isChromeOnlyContainer(n, el);
+      if (!isChromeCont && world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
         return n;
       }
     }
     for (const n of rev) {
       const el = this.project.elements[n.element_id];
       if (containersByChromeOnly) {
-        if (el && this.isContainerElement(el) && this.hitTestContainerChrome(world, n, el)) {
+        if (el && this.isChromeOnlyContainer(n, el) && this.hitTestContainerChrome(world, n, el)) {
           return n;
         }
       } else if (world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
@@ -1288,7 +1407,7 @@ export class NodusCanvasEngine {
     this.blurFocusedInput();
 
     // Creation tools
-    if (this.activeTool !== 'select' && this.activeTool !== 'connect') {
+    if (this.activeTool !== 'select' && this.activeTool !== 'connect' && this.activeTool !== 'magic_connect') {
       const targetNode = this.hitTestNode(world);
       this.callbacks.onCreateNodeAt(
         this.activeTool,
@@ -1384,8 +1503,8 @@ export class NodusCanvasEngine {
       return;
     }
 
-    // Connect tool
-    if (this.activeTool === 'connect') {
+    // Connect / Magic Connect tool
+    if (this.activeTool === 'connect' || this.activeTool === 'magic_connect') {
       const hit = this.hitTestNode(world);
       if (hit) {
         const pt = { x: hit.x + hit.width * 0.5, y: hit.y + hit.height * 0.5 };
@@ -1436,6 +1555,11 @@ export class NodusCanvasEngine {
       for (const nid of nextSelected) {
         const n = this.diagram.nodes.find((x) => x.id === nid);
         if (n) initialPositions.set(n.id, { x: n.x, y: n.y });
+      }
+      // Also drag nested children inside selected containers
+      for (const descId of this.collectDescendants(nextSelected)) {
+        const dn = this.diagram.nodes.find((x) => x.id === descId);
+        if (dn) initialPositions.set(dn.id, { x: dn.x, y: dn.y });
       }
       // Also drag attached BPMN boundary events along with their parent task
       for (const n of this.diagram.nodes) {
@@ -1658,6 +1782,24 @@ export class NodusCanvasEngine {
           n.y = this.snap(init.y + dy);
         }
       }
+      if (
+        (this.diagram.kind === 'archimate_view' || this.diagram.kind === 'archimate_sketch') &&
+        this.overlay.selectedNodeIds.length === 1 &&
+        this.interaction.didMove
+      ) {
+        const movedId = this.overlay.selectedNodeIds[0]!;
+        const movedNode = this.diagram.nodes.find((x) => x.id === movedId);
+        if (movedNode) {
+          const exclude = new Set<string>(this.interaction.initialPositions.keys());
+          const target = this.findContainerTargetAt(
+            { x: movedNode.x + movedNode.width * 0.5, y: movedNode.y + movedNode.height * 0.5 },
+            exclude,
+          );
+          this.dropHighlightNodeId = target?.id ?? null;
+        }
+      } else {
+        this.dropHighlightNodeId = null;
+      }
       this.requestDraw();
       return;
     }
@@ -1740,6 +1882,7 @@ export class NodusCanvasEngine {
     }
 
     if (inter.mode === 'move_nodes') {
+      this.dropHighlightNodeId = null;
       if (inter.didMove) {
         const updates: Array<{ nodeId: string; x: number; y: number }> = [];
         for (const nid of inter.initialPositions.keys()) {
@@ -1747,9 +1890,29 @@ export class NodusCanvasEngine {
           if (n) updates.push({ nodeId: n.id, x: n.x, y: n.y });
         }
         if (updates.length > 0) this.callbacks.onMoveNodes(updates);
+        if (
+          (this.diagram.kind === 'archimate_view' || this.diagram.kind === 'archimate_sketch') &&
+          this.overlay.selectedNodeIds.length === 1 &&
+          this.callbacks.onArchimateNestDrop
+        ) {
+          const movedId = this.overlay.selectedNodeIds[0]!;
+          const movedNode = this.diagram.nodes.find((x) => x.id === movedId);
+          if (movedNode) {
+            const exclude = new Set<string>(inter.initialPositions.keys());
+            const container = this.findContainerTargetAt(
+              { x: movedNode.x + movedNode.width * 0.5, y: movedNode.y + movedNode.height * 0.5 },
+              exclude,
+            );
+            const nextParent = container?.id ?? null;
+            if (nextParent !== (movedNode.parent_node_id ?? null)) {
+              this.callbacks.onArchimateNestDrop(movedId, nextParent, e.clientX, e.clientY);
+            }
+          }
+        }
       } else if (inter.collapseToNodeId) {
         this.callbacks.onSelect([inter.collapseToNodeId], null);
       }
+      this.requestDraw();
       return;
     }
 
@@ -1779,7 +1942,18 @@ export class NodusCanvasEngine {
       const world = this.screenToWorld(e.clientX, e.clientY);
       const target = this.hitTestNode(world);
       if (target && target.element_id !== inter.sourceElementId) {
-        this.callbacks.onConnectElements(inter.sourceElementId, target.element_id, this.connectRelationKind);
+        if (this.activeTool === 'magic_connect' && this.callbacks.onMagicConnect) {
+          this.callbacks.onMagicConnect(
+            inter.sourceNodeId,
+            inter.sourceElementId,
+            target.id,
+            target.element_id,
+            e.clientX,
+            e.clientY,
+          );
+        } else {
+          this.callbacks.onConnectElements(inter.sourceElementId, target.element_id, this.connectRelationKind);
+        }
       }
       this.requestDraw();
       return;
@@ -1843,7 +2017,13 @@ export class NodusCanvasEngine {
     if (elementId) {
       e.preventDefault();
       const world = this.screenToWorld(e.clientX, e.clientY);
-      this.callbacks.onDropModelElement(elementId, Math.round(world.x), Math.round(world.y));
+      const targetContainer = this.findContainerTargetAt(world, new Set());
+      this.callbacks.onDropModelElement(
+        elementId,
+        Math.round(world.x),
+        Math.round(world.y),
+        targetContainer?.id ?? null,
+      );
     }
   };
 

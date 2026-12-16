@@ -1,3 +1,9 @@
+use std::collections::BTreeMap;
+
+use nodus_core::archimate::matrix::allowed_relations;
+use nodus_core::archimate::{
+    ArchiAccessType, ArchiConcept, ArchiRelationKind, ArchiViewpoint, ProjectMode,
+};
 use nodus_core::command::{ActorTag, Command};
 use nodus_core::diagram::{auto_layout, estimate_node_size, Diagram, DiagramEdge, DiagramKind, DiagramNode, EdgeRouting};
 use nodus_core::dsl;
@@ -71,12 +77,13 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "create_diagram",
-            "description": "Creates a new diagram (class, use_case, sequence, bpmn, eriksson_penker).",
+            "description": "Creates a new diagram (class, use_case, sequence, bpmn, eriksson_penker, archimate_view, archimate_sketch).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["class", "use_case", "sequence", "bpmn", "eriksson_penker"] }
+                    "kind": { "type": "string", "enum": ["class", "use_case", "sequence", "bpmn", "eriksson_penker", "archimate_view", "archimate_sketch"] },
+                    "viewpoint": { "type": "string", "description": "Optional ArchiMate 3.2 viewpoint slug (e.g. layered, application_cooperation, technology)." }
                 },
                 "required": ["name", "kind"]
             }
@@ -303,6 +310,77 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "create_archimate_element",
+            "description": "Creates an ArchiMate 3.2 element (any of the 62 Strategy/Business/Application/Technology/Physical/Motivation/Implementation concepts) and places it on an ArchiMate view.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "concept": { "type": "string", "description": "Snake-case concept slug (e.g. business_process, application_component, application_service, node, goal, work_package, grouping)." },
+                    "diagram": { "type": "string" },
+                    "stereotype": { "type": "string" },
+                    "documentation": { "type": "string" },
+                    "tags": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "parent": { "type": "string", "description": "Optional container node name or UUID for visual nesting." },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" }
+                },
+                "required": ["name", "concept"]
+            }
+        }),
+        json!({
+            "name": "connect_archimate",
+            "description": "Creates a validated ArchiMate 3.2 relationship between two ArchiMate elements.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string" },
+                    "target": { "type": "string" },
+                    "relation_kind": {
+                        "type": "string",
+                        "enum": [
+                            "composition", "aggregation", "assignment", "realization",
+                            "serving", "access", "influence", "association",
+                            "triggering", "flow", "specialization"
+                        ]
+                    },
+                    "diagram": { "type": "string" },
+                    "label": { "type": "string" },
+                    "access_type": { "type": "string", "enum": ["access", "read", "write", "read_write"] },
+                    "influence_strength": { "type": "string" },
+                    "is_directed": { "type": "boolean" },
+                    "routing": { "type": "string", "enum": ["orthogonal", "straight"] }
+                },
+                "required": ["source", "target", "relation_kind"]
+            }
+        }),
+        json!({
+            "name": "get_valid_archimate_relations",
+            "description": "Returns all valid ArchiMate 3.2 relation slugs permitted from source to target concept or element.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string" },
+                    "target": { "type": "string" }
+                },
+                "required": ["source", "target"]
+            }
+        }),
+        json!({
+            "name": "set_diagram_viewpoint",
+            "description": "Sets or clears the ArchiMate 3.2 viewpoint on an ArchiMate View diagram.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "diagram": { "type": "string" },
+                    "viewpoint": { "type": "string", "description": "Viewpoint slug (e.g. layered, application_cooperation, technology) or empty to clear." }
+                },
+                "required": ["diagram"]
+            }
+        }),
+        json!({
             "name": "undo_last_ai_batch",
             "description": "Reverts the most recent AI Agent or Script mutation batch.",
             "inputSchema": { "type": "object", "properties": {} }
@@ -414,7 +492,12 @@ pub async fn execute_tool_call(
     // Read-only tools
     if matches!(
         name,
-        "get_workspace" | "list_diagrams" | "get_diagram" | "run_linter" | "export_svg"
+        "get_workspace"
+            | "list_diagrams"
+            | "get_diagram"
+            | "run_linter"
+            | "export_svg"
+            | "get_valid_archimate_relations"
     ) {
         let st = engine.read().await;
         return run_readonly_tool(st.bus.project(), name, args);
@@ -567,6 +650,7 @@ fn run_readonly_tool(project: &Project, name: &str, args: &Value) -> Result<Valu
             "id": project.id,
             "name": project.name,
             "version": project.version,
+            "mode": project.mode,
             "description": project.description,
             "packages": project.packages.values().map(|p| json!({
                 "id": p.id, "name": p.name, "slug": p.file_slug
@@ -666,6 +750,22 @@ fn run_readonly_tool(project: &Project, name: &str, args: &Value) -> Result<Valu
             let svg = export_svg(project, diag.id, theme)?;
             Ok(json!({ "diagram": diag.name, "theme": theme, "svg": svg }))
         }
+        "get_valid_archimate_relations" => {
+            let src_raw = req_str(args, "source")?;
+            let dst_raw = req_str(args, "target")?;
+            let src_c = resolve_archi_concept_arg(project, src_raw)?;
+            let dst_c = resolve_archi_concept_arg(project, dst_raw)?;
+            let valid = allowed_relations(src_c, dst_c);
+            Ok(json!({
+                "source": src_c.slug(),
+                "target": dst_c.slug(),
+                "relations": valid.iter().map(|r| json!({
+                    "slug": r.slug(),
+                    "label": r.label(),
+                    "relation_kind": r.to_relation_kind()
+                })).collect::<Vec<_>>()
+            }))
+        }
         other => Err(NodusError::NotFound(format!("unknown tool '{other}'"))),
     }
 }
@@ -685,14 +785,26 @@ fn apply_mutating_tool_on_project(
                 "sequence" => DiagramKind::Sequence,
                 "bpmn" => DiagramKind::Bpmn,
                 "eriksson_penker" | "ep" => DiagramKind::ErikssonPenker,
+                "archimate_view" | "archimate" => DiagramKind::ArchiMateView,
+                "archimate_sketch" | "sketch" => DiagramKind::ArchiMateSketch,
                 other => {
                     return Err(NodusError::Validation(format!(
                         "unsupported diagram kind '{other}'"
                     )))
                 }
             };
+            if matches!(
+                kind,
+                DiagramKind::ArchiMateView | DiagramKind::ArchiMateSketch
+            ) {
+                project.mode = ProjectMode::ArchiMate;
+                project.ensure_archimate_packages();
+            }
             let slug = slugify(dname);
-            let diag = Diagram::new(dname, kind, slug);
+            let mut diag = Diagram::new(dname, kind, slug);
+            if let Some(vp_raw) = opt_str(args, "viewpoint") {
+                diag.viewpoint = ArchiViewpoint::from_slug(vp_raw);
+            }
             let id = diag.id;
             project.diagrams.insert(id, diag);
             if project.default_diagram_id.is_none() {
@@ -1251,6 +1363,153 @@ fn apply_mutating_tool_on_project(
                 format!("layout.arrange(keep_pinned={keep_pinned})"),
             ))
         }
+        "create_archimate_element" => {
+            let ename = req_str(args, "name")?;
+            let c_raw = req_str(args, "concept")?;
+            let concept = parse_archi_concept_slug(c_raw)?;
+            project.ensure_archimate_packages();
+            let pkg_id = project
+                .find_package_by_name(concept.layer().label())
+                .or_else(|| project.find_package_by_name(concept.layer().folder_slug()))
+                .map(|p| p.id)
+                .unwrap_or_else(|| project.ensure_package(concept.layer().label()));
+
+            let mut el = Element::new(pkg_id, ename, ElementKind::ArchiMate { concept });
+            el.stereotype = opt_str(args, "stereotype").map(|s| s.to_string());
+            if let Some(doc) = opt_str(args, "documentation") {
+                el.documentation = doc.to_string();
+            }
+            if let Some(obj) = args.get("tags").and_then(|v| v.as_object()) {
+                let mut tags: BTreeMap<String, String> = BTreeMap::new();
+                for (k, v) in obj {
+                    if let Some(vs) = v.as_str() {
+                        tags.insert(k.clone(), vs.to_string());
+                    } else if !v.is_null() {
+                        tags.insert(k.clone(), v.to_string());
+                    }
+                }
+                el.tags = tags;
+            }
+            el.last_actor = actor;
+            let el_id = el.id;
+            let (est_w, est_h) = estimate_node_size(&el);
+            let (w, h) = custom_dims(args, est_w, est_h);
+            project.elements.insert(el_id, el);
+
+            let diag_id = resolve_target_diagram_id(project, args, DiagramKind::ArchiMateView)?;
+            let parent_node_id = opt_str(args, "parent")
+                .and_then(|pq| resolve_diagram_node_id(project, diag_id, pq));
+
+            let (mut x, mut y) = next_coords(project, diag_id, args);
+            if args.get("x").is_none() || args.get("y").is_none() {
+                if let Some(pid) = parent_node_id {
+                    if let Some(diag) = project.diagrams.get(&diag_id) {
+                        if let Some(pnode) = diag.nodes.iter().find(|n| n.id == pid) {
+                            let child_idx = diag
+                                .nodes
+                                .iter()
+                                .filter(|n| n.parent_node_id == Some(pid))
+                                .count();
+                            x = args
+                                .get("x")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(pnode.x + 20.0 + ((child_idx % 2) as f64) * (w + 18.0));
+                            y = args
+                                .get("y")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(pnode.y + 42.0 + ((child_idx / 2) as f64) * (h + 16.0));
+                        }
+                    }
+                }
+            }
+
+            if let Some(d) = project.diagrams.get_mut(&diag_id) {
+                let mut dn = DiagramNode::new(el_id, x, y, w, h);
+                dn.parent_node_id = parent_node_id;
+                d.nodes.push(dn);
+            }
+            Ok((
+                json!({ "element_id": el_id, "diagram_id": diag_id, "concept": concept.slug() }),
+                format!("mcp.create_archimate_element({ename}, {})", concept.label()),
+            ))
+        }
+        "connect_archimate" => {
+            let src_q = req_str(args, "source")?;
+            let dst_q = req_str(args, "target")?;
+            let r_raw = req_str(args, "relation_kind")?;
+            let cleaned = r_raw.trim().to_lowercase();
+            let slug = cleaned.strip_prefix("archi_").unwrap_or(&cleaned);
+            let archi_rel = ArchiRelationKind::from_slug(slug).ok_or_else(|| {
+                NodusError::Validation(format!("unknown ArchiMate relation '{r_raw}'"))
+            })?;
+
+            let src_id = resolve_element_id(project, src_q, false)?;
+            let dst_id = resolve_element_id(project, dst_q, false)?;
+            let mut rel = Relation::new(archi_rel.to_relation_kind(), src_id, dst_id);
+            rel.label = opt_str(args, "label").map(|s| s.to_string());
+            rel.access_type = opt_str(args, "access_type").map(|raw| match raw.to_lowercase().as_str() {
+                "read" => ArchiAccessType::Read,
+                "write" => ArchiAccessType::Write,
+                "read_write" | "readwrite" => ArchiAccessType::ReadWrite,
+                _ => ArchiAccessType::Access,
+            });
+            rel.influence_strength = opt_str(args, "influence_strength").map(|s| s.to_string());
+            if let Some(dir) = args.get("is_directed").and_then(|v| v.as_bool()) {
+                rel.is_directed = dir;
+            }
+            rel.last_actor = actor;
+
+            validate_relation(project, &rel)?;
+            let rid = rel.id;
+            project.relations.insert(rid, rel);
+
+            let diag_id = if let Some(dq) = opt_str(args, "diagram") {
+                Some(resolve_diagram(project, dq)?.id)
+            } else {
+                project
+                    .diagrams
+                    .values()
+                    .find(|d| {
+                        d.nodes.iter().any(|n| n.element_id == src_id)
+                            && d.nodes.iter().any(|n| n.element_id == dst_id)
+                    })
+                    .map(|d| d.id)
+            };
+
+            if let Some(did) = diag_id {
+                if let Some(d) = project.diagrams.get_mut(&did) {
+                    let mut edge = DiagramEdge::new(rid);
+                    if let Some(routing) = opt_str(args, "routing") {
+                        edge.routing = match routing {
+                            "straight" => EdgeRouting::Straight,
+                            _ => EdgeRouting::Orthogonal,
+                        };
+                    }
+                    d.edges.push(edge);
+                }
+            }
+            Ok((
+                json!({ "relation_id": rid, "diagram_id": diag_id, "relation": archi_rel.slug() }),
+                format!("mcp.connect_archimate({src_q} -{}- {dst_q})", archi_rel.slug()),
+            ))
+        }
+        "set_diagram_viewpoint" => {
+            let d_query = req_str(args, "diagram")?;
+            let did = resolve_diagram(project, d_query)?.id;
+            let vp = match opt_str(args, "viewpoint") {
+                Some(v) => Some(ArchiViewpoint::from_slug(v).ok_or_else(|| {
+                    NodusError::Validation(format!("unknown ArchiMate viewpoint '{v}'"))
+                })?),
+                None => None,
+            };
+            if let Some(diag) = project.diagrams.get_mut(&did) {
+                diag.viewpoint = vp;
+            }
+            Ok((
+                json!({ "diagram_id": did, "viewpoint": vp.map(|v| v.slug()) }),
+                format!("mcp.set_diagram_viewpoint({d_query})"),
+            ))
+        }
         "apply_quick_fix" => {
             let fix_id = req_str(args, "fix_id")?;
             let diags = run_linter(project);
@@ -1468,5 +1727,34 @@ fn parse_actor(raw: Option<&str>) -> ActorTag {
         "human" => ActorTag::Human,
         "script" => ActorTag::Script,
         _ => ActorTag::AiAgent,
+    }
+}
+
+fn parse_archi_concept_slug(raw: &str) -> Result<ArchiConcept> {
+    let trimmed = raw.trim();
+    if let Some(c) = ArchiConcept::from_slug(trimmed) {
+        return Ok(c);
+    }
+    let normalized = slugify(trimmed);
+    ArchiConcept::from_slug(&normalized)
+        .or_else(|| ArchiConcept::from_exchange_type(trimmed))
+        .ok_or_else(|| NodusError::Validation(format!("unknown ArchiMate concept '{raw}'")))
+}
+
+fn resolve_archi_concept_arg(project: &Project, raw: &str) -> Result<ArchiConcept> {
+    if let Ok(c) = parse_archi_concept_slug(raw) {
+        return Ok(c);
+    }
+    let el_id = resolve_element_id(project, raw, false)?;
+    let el = project
+        .elements
+        .get(&el_id)
+        .ok_or_else(|| NodusError::NotFound(format!("element '{raw}'")))?;
+    match el.kind {
+        ElementKind::ArchiMate { concept } => Ok(concept),
+        _ => Err(NodusError::Validation(format!(
+            "element '{}' is not an ArchiMate concept",
+            el.name
+        ))),
     }
 }

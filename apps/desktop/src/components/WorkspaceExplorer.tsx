@@ -14,9 +14,11 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react';
+import { ARCHI_CONCEPT_MAP, ARCHI_LAYERS, ARCHI_LAYER_MAP } from '../canvas/archimate';
 import { formatAttrText, formatOpText } from '../canvas/shapes';
 import { useI18n } from '../i18n';
 import type {
+  ArchiLayer,
   Diagram,
   Element,
   GitCommitInfo,
@@ -99,7 +101,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   onElementContextMenu,
   onDiagramContextMenu,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [internalTab, setInternalTab] = useState<ExplorerTab>('model');
   const tab = activeTab ?? internalTab;
   const setTab = (next: ExplorerTab) => {
@@ -141,6 +143,37 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
     }
     return map;
   }, [packages, project.elements, filter]);
+
+  const placedElementIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of diagrams) {
+      for (const n of d.nodes) set.add(n.element_id);
+    }
+    return set;
+  }, [diagrams]);
+
+  const isArchiMode = project.mode === 'archimate';
+
+  const elementsByArchiLayer = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const map = new Map<ArchiLayer, Element[]>();
+    for (const l of ARCHI_LAYERS) map.set(l.layer, []);
+    if (!isArchiMode) return map;
+    const allEls = Object.values(project.elements).sort((a, b) => a.name.localeCompare(b.name));
+    for (const el of allEls) {
+      const conceptLabel =
+        el.kind.type === 'archimate' ? ARCHI_CONCEPT_MAP[el.kind.data.concept]?.labelEn ?? '' : el.kind.type;
+      if (q && !el.name.toLowerCase().includes(q) && !conceptLabel.toLowerCase().includes(q)) {
+        continue;
+      }
+      const layer: ArchiLayer =
+        el.kind.type === 'archimate'
+          ? ARCHI_CONCEPT_MAP[el.kind.data.concept]?.layer ?? 'other'
+          : 'other';
+      map.get(layer)?.push(el);
+    }
+    return map;
+  }, [isArchiMode, project.elements, filter]);
 
   if (collapsed) {
     if (hideCollapsedBar) return null;
@@ -366,7 +399,99 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               </button>
             </div>
 
-            {packages.map((pkg) => {
+            {isArchiMode ? (
+              ARCHI_LAYERS.map((lMeta) => {
+                const els = elementsByArchiLayer.get(lMeta.layer) ?? [];
+                const pkgKey = `archi-layer:${lMeta.layer}`;
+                const isOpen = !collapsedPkgs.has(pkgKey);
+                return (
+                  <div key={pkgKey}>
+                    <div
+                      className="tree-row"
+                      style={{ fontWeight: 600, color: '#CBD5E1' }}
+                      onClick={() => togglePkg(pkgKey)}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                        {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        <Layers size={12} color={lMeta.accent} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {locale === 'sk' ? lMeta.labelSk : lMeta.labelEn}
+                        </span>
+                      </span>
+                      <span className="mono" style={{ fontSize: 10, color: '#64748B' }}>
+                        {els.length}
+                      </span>
+                    </div>
+
+                    {isOpen && (
+                      <div style={{ paddingLeft: 12, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        {els.length === 0 ? (
+                          <div style={{ fontSize: 11, color: '#64748B', padding: '2px 8px' }}>
+                            {t('explorer.emptyPackage')}
+                          </div>
+                        ) : (
+                          els.map((el) => {
+                            const badge = elementBadge(el);
+                            const isUnused = !placedElementIds.has(el.id);
+                            return (
+                              <div
+                                key={el.id}
+                                draggable
+                                onDragStart={(e) => {
+                                  e.dataTransfer.setData('application/x-nodus-element', el.id);
+                                }}
+                                onClick={() => onSelectElement(el.id)}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  onElementContextMenu(el, e.clientX, e.clientY);
+                                }}
+                                className="tree-row"
+                                style={{ padding: '4px 6px' }}
+                                title={
+                                  isUnused
+                                    ? `${t('explorer.elementHint')} · ${t('archi.unusedInViews')}`
+                                    : t('explorer.elementHint')
+                                }
+                              >
+                                <span style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                                  <span
+                                    className="type-badge"
+                                    style={{ background: badge.bg, color: badge.fg }}
+                                  >
+                                    {badge.text}
+                                  </span>
+                                  <span
+                                    style={{
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                      color: isUnused ? '#94A3B8' : undefined,
+                                      fontStyle: isUnused ? 'italic' : undefined,
+                                    }}
+                                  >
+                                    {el.name}
+                                  </span>
+                                </span>
+                                {isUnused && (
+                                  <span
+                                    className="mono"
+                                    style={{ fontSize: 9, color: '#64748B' }}
+                                    title={t('archi.unusedInViews')}
+                                  >
+                                    ○
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              packages.map((pkg) => {
               const els = elementsByPackage.get(pkg.id) ?? [];
               const isOpen = !collapsedPkgs.has(pkg.id);
               return (
@@ -483,7 +608,8 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   )}
                 </div>
               );
-            })}
+            })
+            )}
           </div>
 
           <div
@@ -657,6 +783,20 @@ function elementBadge(el: Element): { text: string; bg: string; fg: string } {
       return { text: 'Gl', bg: 'rgba(52,211,153,0.18)', fg: '#34D399' };
     case 'ep_resource':
       return { text: 'Rs', bg: 'rgba(56,189,248,0.18)', fg: '#38BDF8' };
+    case 'archimate': {
+      const meta = ARCHI_CONCEPT_MAP[el.kind.data.concept];
+      const lMeta = meta ? ARCHI_LAYER_MAP[meta.layer] : ARCHI_LAYER_MAP.other;
+      const abbr = el.kind.data.concept
+        .split('_')
+        .map((p) => p[0]?.toUpperCase() ?? '')
+        .join('')
+        .slice(0, 2);
+      return { text: abbr || 'AR', bg: lMeta.darkTint, fg: lMeta.accent };
+    }
+    case 'sketch_sticky':
+      return { text: 'St', bg: 'rgba(245,158,11,0.18)', fg: '#F59E0B' };
+    case 'sketch_group':
+      return { text: 'Gr', bg: 'rgba(148,163,184,0.18)', fg: '#94A3B8' };
     default:
       return { text: 'N', bg: 'rgba(245,158,11,0.18)', fg: '#F59E0B' };
   }
