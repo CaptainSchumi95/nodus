@@ -830,13 +830,12 @@ fn render_node_svg(
         ElementKind::EpGoal { .. } => {
             let cx = x + w * 0.5;
             let cy = y + h * 0.5;
+            let cloud_d = ep_goal_cloud_path(x, y, w, h);
             let _ = writeln!(
                 svg,
-                r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="url(#nodusCardGrad)" stroke="{em}" stroke-width="1.8" />
+                r#"<path d="{cloud_d}" fill="url(#nodusCardGrad)" stroke="{em}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />
 <text x="{cx}" y="{sy}" text-anchor="middle" fill="{em}" font-family="'Roboto Condensed', sans-serif" font-size="11">&lt;&lt;goal&gt;&gt;</text>
 <text x="{cx}" y="{ty}" text-anchor="middle" fill="{fg}" font-family="'Oswald', sans-serif" font-size="14" font-weight="600">{name}</text>"#,
-                rx = w * 0.5,
-                ry = h * 0.5,
                 em = pal.emerald,
                 sy = cy - 8.0,
                 ty = cy + 12.0,
@@ -844,6 +843,35 @@ fn render_node_svg(
             );
         }
     }
+}
+
+fn ep_goal_cloud_path(x: f64, y: f64, w: f64, h: f64) -> String {
+    const START: (f64, f64) = (0.1184, 0.3224);
+    const SEGMENTS: [(f64, f64, f64, f64, f64, f64); 8] = [
+        (0.0814, 0.1755, 0.2171, 0.0832, 0.3304, 0.1782),
+        (0.3914, -0.0327, 0.6086, -0.0327, 0.6696, 0.1782),
+        (0.7829, 0.0832, 0.9186, 0.1755, 0.8816, 0.3224),
+        (1.0195, 0.3864, 1.0195, 0.6136, 0.8816, 0.6776),
+        (0.9186, 0.8245, 0.7829, 0.9168, 0.6696, 0.8218),
+        (0.6086, 1.0327, 0.3914, 1.0327, 0.3304, 0.8218),
+        (0.2171, 0.9168, 0.0814, 0.8245, 0.1184, 0.6776),
+        (-0.0195, 0.6136, -0.0195, 0.3864, 0.1184, 0.3224),
+    ];
+    let mut d = format!("M {:.2} {:.2}", x + START.0 * w, y + START.1 * h);
+    for (c1x, c1y, c2x, c2y, ex, ey) in SEGMENTS {
+        let _ = write!(
+            d,
+            " C {:.2} {:.2}, {:.2} {:.2}, {:.2} {:.2}",
+            x + c1x * w,
+            y + c1y * h,
+            x + c2x * w,
+            y + c2y * h,
+            x + ex * w,
+            y + ey * h
+        );
+    }
+    d.push_str(" Z");
+    d
 }
 
 fn render_edge_svg(

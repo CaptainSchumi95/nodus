@@ -22,6 +22,7 @@ import {
 import * as bridge from '../api/bridge';
 import nodusLogoLockupUrl from '../assets/nodus-logo-lockup.svg';
 import { NodusCanvasEngine } from '../canvas/renderer';
+import type { CanvasCallbacks } from '../canvas/types';
 import { useI18n } from '../i18n';
 import { getLocalizedDiagramCatalog, getLocalizedDockTools } from '../i18n/palette';
 import { useSettings } from '../settings/context';
@@ -299,6 +300,8 @@ export const App: React.FC = () => {
   const updateInstallingRef = useRef(false);
   const copilotConfigRef = useRef(copilotConfig);
   copilotConfigRef.current = copilotConfig;
+  const selectedNodeIdsRef = useRef(selectedNodeIds);
+  selectedNodeIdsRef.current = selectedNodeIds;
 
   const openSettings = useCallback((tab: SettingsTab = 'general') => {
     setSettingsTab(tab);
@@ -633,7 +636,7 @@ export const App: React.FC = () => {
         } else if (provider === 'openrouter') {
           void handleStartOpenrouterOauth();
         } else if (provider !== 'ollama') {
-          openSettings('project_ai');
+          openSettings('ai');
         }
       }
     },
@@ -1038,7 +1041,7 @@ export const App: React.FC = () => {
 
       // Feature tools targeting an existing node (Attribute, Operation, Enum Literal)
       if (tool === 'add_attribute' || tool === 'add_operation' || tool === 'add_literal') {
-        const hitNodeId = targetNodeId ?? (selectedNodeIds.length === 1 ? selectedNodeIds[0] : null);
+        const hitNodeId = targetNodeId ?? (selectedNodeIdsRef.current.length === 1 ? selectedNodeIdsRef.current[0] : null);
         const node = hitNodeId ? activeDiagram.nodes.find((n) => n.id === hitNodeId) : null;
         const el = node ? snapshot.project.elements[node.element_id] : null;
         if (!node || !el) {
@@ -1449,7 +1452,6 @@ export const App: React.FC = () => {
     [
       snapshot,
       activeDiagram,
-      selectedNodeIds,
       execCmd,
       refreshState,
       notify,
@@ -1491,11 +1493,8 @@ export const App: React.FC = () => {
   const confirmOrRunRef = useRef(confirmOrRun);
   confirmOrRunRef.current = confirmOrRun;
 
-  // Canvas Engine setup
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const engine = new NodusCanvasEngine(canvas, {
+  const canvasCallbacks = useMemo<CanvasCallbacks>(
+    () => ({
       onSelect: (nodeIds, edgeId) => {
         setSelectedNodeIds(nodeIds);
         setSelectedEdgeId(edgeId);
@@ -1707,6 +1706,47 @@ export const App: React.FC = () => {
           const node = activeDiagram.nodes.find((n) => n.id === nodeId);
           const el = node ? snapshot.project.elements[node.element_id] : null;
           if (!node || !el) return;
+          if (selectedNodeIdsRef.current.length > 1 && selectedNodeIdsRef.current.includes(node.id)) {
+            const ids = [...selectedNodeIdsRef.current];
+            const cmds = ids.map((nid) => ({
+              kind: 'remove_node_from_diagram',
+              diagram_id: activeDiagram.id,
+              node_id: nid,
+            }));
+            setContextMenu({
+              x: clientX,
+              y: clientY,
+              items: [
+                {
+                  id: 'node:removeBatch',
+                  label: tRef.current('app.ctx.removeSelected', { count: ids.length }),
+                  danger: true,
+                  icon: <Trash2 size={12} />,
+                  onClick: () =>
+                    confirmOrRunRef.current(
+                      tRef.current('app.confirmDeleteTitle'),
+                      tRef.current('app.confirmDeleteBatch', { count: ids.length }),
+                      () => void bridge.executeBatch('Remove selected nodes', cmds).then(refreshState),
+                    ),
+                },
+                { id: 'sep1', separator: true },
+                {
+                  id: 'node:selectOnly',
+                  label: tRef.current('app.ctx.selectOnly', { name: el.name }),
+                  onClick: () => {
+                    setSelectedNodeIds([node.id]);
+                    setSelectedEdgeId(null);
+                  },
+                },
+                {
+                  id: 'node:clearSel',
+                  label: tRef.current('app.ctx.clearSelection'),
+                  onClick: () => setSelectedNodeIds([]),
+                },
+              ],
+            });
+            return;
+          }
           setSelectedNodeIds([node.id]);
           setSelectedEdgeId(null);
           const items: ContextMenuItem[] = [
@@ -1820,14 +1860,30 @@ export const App: React.FC = () => {
         ];
         setContextMenu({ x: clientX, y: clientY, items: bgItems });
       },
-    });
+    }),
+    [activeDiagram, snapshot, refreshState, execCmd, handleCreateNodeAt, notify, openTextPrompt],
+  );
+
+  const canvasCallbacksRef = useRef(canvasCallbacks);
+  canvasCallbacksRef.current = canvasCallbacks;
+  const hasSnapshot = Boolean(snapshot);
+
+  // Canvas Engine setup (mount once snapshot unlocks the <canvas> viewport)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const engine = new NodusCanvasEngine(canvas, canvasCallbacksRef.current);
     engine.setPreferences(canvasPrefsRef.current);
     engineRef.current = engine;
     return () => {
       engine.destroy();
       engineRef.current = null;
     };
-  }, [activeDiagram, snapshot, refreshState, execCmd, handleCreateNodeAt, notify, openTextPrompt]);
+  }, [hasSnapshot]);
+
+  useEffect(() => {
+    engineRef.current?.setCallbacks(canvasCallbacks);
+  }, [canvasCallbacks]);
 
   useEffect(() => {
     engineRef.current?.setPreferences(canvasPrefs);
@@ -2359,6 +2415,20 @@ export const App: React.FC = () => {
     [activeDiagram, confirmOrRun, execCmd, handleSelectElement, openTextPrompt, t],
   );
 
+  const handleRemoveSelectedNodes = useCallback(() => {
+    if (!activeDiagram || selectedNodeIds.length === 0) return;
+    const cmds = selectedNodeIds.map((nid) => ({
+      kind: 'remove_node_from_diagram',
+      diagram_id: activeDiagram.id,
+      node_id: nid,
+    }));
+    confirmOrRun(
+      t('app.confirmDeleteTitle'),
+      t('app.confirmDeleteBatch', { count: selectedNodeIds.length }),
+      () => void bridge.executeBatch('Remove selected nodes', cmds).then(refreshState),
+    );
+  }, [activeDiagram, selectedNodeIds, confirmOrRun, refreshState, t]);
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2385,6 +2455,24 @@ export const App: React.FC = () => {
       }
 
       if (isTypingTarget(e.target)) return;
+
+      if (mod && e.key.toLowerCase() === 'a' && activeDiagram && snapshot) {
+        e.preventDefault();
+        const nonContainers = activeDiagram.nodes.filter((n) => {
+          const k = snapshot.project.elements[n.element_id]?.kind.type;
+          return (
+            k !== 'pool' &&
+            k !== 'swimlane' &&
+            k !== 'system_boundary' &&
+            k !== 'package_node' &&
+            k !== 'combined_fragment'
+          );
+        });
+        const targets = nonContainers.length > 0 ? nonContainers : activeDiagram.nodes;
+        setSelectedNodeIds(targets.map((n) => n.id));
+        setSelectedEdgeId(null);
+        return;
+      }
 
       if (mod && e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -2414,6 +2502,10 @@ export const App: React.FC = () => {
         else if (mcpOpen) setMcpOpen(false);
         else if (zenMode) setZenMode(false);
         else if (activeTool !== 'select') setActiveTool('select');
+        else if (selectedNodeIds.length > 0 || selectedEdgeId !== null) {
+          setSelectedNodeIds([]);
+          setSelectedEdgeId(null);
+        }
         return;
       }
       if (e.key.toLowerCase() === 'f') {
@@ -2445,16 +2537,7 @@ export const App: React.FC = () => {
             );
           }
         } else if (selectedNodeIds.length > 0) {
-          const cmds = selectedNodeIds.map((nid) => ({
-            kind: 'remove_node_from_diagram',
-            diagram_id: activeDiagram.id,
-            node_id: nid,
-          }));
-          confirmOrRun(
-            t('app.confirmDeleteTitle'),
-            t('app.confirmDeleteBatch', { count: selectedNodeIds.length }),
-            () => void bridge.executeBatch('Remove selected nodes', cmds).then(refreshState),
-          );
+          handleRemoveSelectedNodes();
         }
       }
     };
@@ -2487,8 +2570,10 @@ export const App: React.FC = () => {
     activeTool,
     toggleZenMode,
     activeDiagram,
+    snapshot,
     selectedEdgeId,
     selectedNodeIds,
+    handleRemoveSelectedNodes,
     execCmd,
     refreshState,
     confirmOrRun,
@@ -2740,7 +2825,7 @@ export const App: React.FC = () => {
           onZoomFit={() => engineRef.current?.fitToView()}
           onOpenCommandPalette={() => setPaletteOpen(true)}
           onOpenExport={() => setExportOpen(true)}
-          onOpenSettings={() => openSettings('general')}
+          onOpenSettings={(tab) => openSettings(tab ?? 'general')}
           onOpenUpdateModal={() => setUpdateModalOpen(true)}
         />
       )}
@@ -3208,7 +3293,7 @@ export const App: React.FC = () => {
             onRetryLast={() => void handleRetryLastCopilot()}
             onUndoAi={() => void handleUndoAi()}
             onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
-            onOpenFullSettings={() => openSettings('project_ai')}
+            onOpenFullSettings={() => openSettings('ai')}
             onNotify={notify}
           />
         )}
@@ -3271,6 +3356,8 @@ export const App: React.FC = () => {
             }}
             onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
             onSelectElement={handleSelectElement}
+            onRemoveSelectedNodes={handleRemoveSelectedNodes}
+            onClearSelection={() => setSelectedNodeIds([])}
             onNewDiagram={() => openWizardForKind('class')}
           />
         )}

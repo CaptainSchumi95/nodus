@@ -50,6 +50,8 @@ interface InspectorProps {
   onExecuteCommand: (cmd: Record<string, unknown>) => void;
   onApplyQuickFix: (fix: QuickFix) => void;
   onSelectElement: (elementId: string) => void;
+  onRemoveSelectedNodes?: () => void;
+  onClearSelection?: () => void;
   onNewDiagram: () => void;
 }
 
@@ -75,6 +77,8 @@ export const Inspector: React.FC<InspectorProps> = ({
   onExecuteCommand,
   onApplyQuickFix,
   onSelectElement,
+  onRemoveSelectedNodes,
+  onClearSelection,
   onNewDiagram,
 }) => {
   const { locale, t } = useI18n();
@@ -984,12 +988,53 @@ export const Inspector: React.FC<InspectorProps> = ({
                     </div>
                   </div>
                 )}
-                <div style={{ fontSize: 12, color: '#F1F5F9', fontWeight: 600 }}>
-                  {t('inspector.noSelectionTitle')}
-                </div>
-                <div style={{ fontSize: 11.5, color: '#64748B', lineHeight: 1.45 }}>
-                  {t('inspector.noSelectionHint')}
-                </div>
+                {selectedNodeIds.length > 1 ? (
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 8,
+                      border: '1px solid rgba(79, 140, 255, 0.35)',
+                      background: 'rgba(13, 18, 28, 0.85)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontSize: 12.5, color: '#F1F5F9', fontWeight: 700 }}>
+                      {t('inspector.multiSelectedTitle', { count: selectedNodeIds.length })}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: '#94A3B8', lineHeight: 1.45 }}>
+                      {t('inspector.multiSelectedHint')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                      {onRemoveSelectedNodes && (
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ borderColor: 'rgba(248, 113, 113, 0.45)', color: '#F87185' }}
+                          onClick={onRemoveSelectedNodes}
+                        >
+                          <Trash2 size={11} />
+                          <span>{t('inspector.removeFromDiagram')}</span>
+                        </button>
+                      )}
+                      {onClearSelection && (
+                        <button type="button" className="pill-btn" onClick={onClearSelection}>
+                          <span>{t('inspector.clearSelection')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 12, color: '#F1F5F9', fontWeight: 600 }}>
+                      {t('inspector.noSelectionTitle')}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: '#64748B', lineHeight: 1.45 }}>
+                      {t('inspector.noSelectionHint')}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </>

@@ -365,7 +365,7 @@ export function computeAutoNodeSize(
     ctx.font = sf(`600 14px ${THEME.fontTitle}`);
     const tw = ctx.measureText(el.name.toUpperCase()).width;
     ctx.restore();
-    return { width: Math.min(300, Math.max(206, Math.round(tw + 64))), height: 92 };
+    return { width: Math.min(320, Math.max(216, Math.round(tw + 74))), height: 96 };
   }
   ctx.restore();
   if (k.type === 'bpmn_event') {
@@ -375,6 +375,42 @@ export function computeAutoNodeSize(
   if (k.type === 'data_store') return { width: 88, height: 82 };
   if (k.type === 'actor') return { width: 88, height: 114 };
   return { width: 220, height: 120 };
+}
+
+const CLOUD_START: readonly [number, number] = [0.1184, 0.3224];
+const CLOUD_SEGMENTS: ReadonlyArray<
+  readonly [number, number, number, number, number, number]
+> = [
+  [0.0814, 0.1755, 0.2171, 0.0832, 0.3304, 0.1782],
+  [0.3914, -0.0327, 0.6086, -0.0327, 0.6696, 0.1782],
+  [0.7829, 0.0832, 0.9186, 0.1755, 0.8816, 0.3224],
+  [1.0195, 0.3864, 1.0195, 0.6136, 0.8816, 0.6776],
+  [0.9186, 0.8245, 0.7829, 0.9168, 0.6696, 0.8218],
+  [0.6086, 1.0327, 0.3914, 1.0327, 0.3304, 0.8218],
+  [0.2171, 0.9168, 0.0814, 0.8245, 0.1184, 0.6776],
+  [-0.0195, 0.6136, -0.0195, 0.3864, 0.1184, 0.3224],
+];
+
+export function drawCloudPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + CLOUD_START[0] * w, y + CLOUD_START[1] * h);
+  for (const [c1x, c1y, c2x, c2y, ex, ey] of CLOUD_SEGMENTS) {
+    ctx.bezierCurveTo(
+      x + c1x * w,
+      y + c1y * h,
+      x + c2x * w,
+      y + c2y * h,
+      x + ex * w,
+      y + ey * h,
+    );
+  }
+  ctx.closePath();
 }
 
 export function drawRoundedRect(
@@ -910,6 +946,8 @@ export function drawNode(
     ctx.strokeStyle = border;
     ctx.stroke();
     ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
 
     ctx.save();
     drawRoundedRect(ctx, x, y, w, h, 10);
@@ -1012,6 +1050,8 @@ export function drawNode(
     ctx.strokeStyle = border;
     ctx.stroke();
     ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
 
     ctx.beginPath();
     ctx.ellipse(cx, y + ry, rx, ry, 0, 0, Math.PI * 2);
@@ -1035,6 +1075,8 @@ export function drawNode(
     ctx.strokeStyle = isSelected ? THEME.cobalt : THEME.cobalt;
     ctx.stroke();
     ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
 
     ctx.save();
     ctx.clip();
@@ -1074,6 +1116,8 @@ export function drawNode(
     ctx.strokeStyle = border;
     ctx.stroke();
     ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
 
     ctx.save();
     drawRoundedRect(ctx, x, y, w, h, 8);
@@ -1100,44 +1144,32 @@ export function drawNode(
   } else if (kind.type === 'ep_goal') {
     const cx = x + w * 0.5;
     const cy = y + h * 0.5;
-    const rx = w * 0.5;
-    const ry = h * 0.48;
-    // Scalloped cloud path
-    ctx.beginPath();
-    const lobes = 10;
-    for (let i = 0; i <= lobes; i++) {
-      const a0 = (i / lobes) * Math.PI * 2;
-      const a1 = ((i + 0.5) / lobes) * Math.PI * 2;
-      const a2 = ((i + 1) / lobes) * Math.PI * 2;
-      const p0x = cx + rx * 0.9 * Math.cos(a0);
-      const p0y = cy + ry * 0.9 * Math.sin(a0);
-      const cpX = cx + rx * 1.1 * Math.cos(a1);
-      const cpY = cy + ry * 1.1 * Math.sin(a1);
-      const p2x = cx + rx * 0.9 * Math.cos(a2);
-      const p2y = cy + ry * 0.9 * Math.sin(a2);
-      if (i === 0) ctx.moveTo(p0x, p0y);
-      ctx.quadraticCurveTo(cpX, cpY, p2x, p2y);
-    }
-    ctx.closePath();
+    drawCloudPath(ctx, x, y, w, h);
     ctx.fillStyle = cardFill();
     ctx.fill();
-    ctx.lineWidth = isSelected ? 2 : 1.7;
-    ctx.strokeStyle = isSelected ? THEME.cobalt : THEME.emerald;
+    if (style.dashed) ctx.setLineDash([6, 4]);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = isSelected || style.borderColor ? 2 : 1.7;
+    ctx.strokeStyle = style.borderColor ?? (isSelected ? THEME.cobalt : THEME.emerald);
     ctx.stroke();
+    ctx.setLineDash([]);
     ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'transparent';
 
     ctx.font = sf(`400 11px ${THEME.fontUi}`);
     ctx.fillStyle = THEME.emerald;
     ctx.textAlign = 'center';
-    ctx.fillText('<<goal>>', cx, cy - 12);
+    ctx.fillText('<<goal>>', cx, cy - 10);
     ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
     ctx.fillStyle = textPrim;
     drawWrappedText(
       ctx,
       el.name.toUpperCase(),
       cx,
-      cy + 10,
-      Math.max(40, w - 42),
+      cy + 12,
+      Math.max(40, w - 58),
       16,
       Math.max(1, Math.floor((h - 32) / 16)),
     );

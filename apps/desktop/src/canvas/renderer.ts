@@ -27,6 +27,7 @@ interface DragMoveState {
   startWorld: Point;
   initialPositions: Map<string, { x: number; y: number }>;
   didMove: boolean;
+  collapseToNodeId: string | null;
 }
 
 interface DragPanState {
@@ -39,6 +40,9 @@ interface DragMarqueeState {
   mode: 'marquee';
   startWorld: Point;
   currentWorld: Point;
+  baseSelectedIds: string[];
+  additive: boolean;
+  lastPreviewIds: string[];
 }
 
 interface DragConnectState {
@@ -180,8 +184,14 @@ export class NodusCanvasEngine {
     this.overlay = overlay;
     this.activeTool = activeTool;
     this.connectRelationKind = connectRelationKind;
-    this.camera = { ...camera };
+    if (this.interaction?.mode !== 'pan') {
+      this.camera = { ...camera };
+    }
     this.requestDraw();
+  }
+
+  public setCallbacks(callbacks: CanvasCallbacks): void {
+    this.callbacks = callbacks;
   }
 
   public setSpacePanning(active: boolean): void {
@@ -375,14 +385,17 @@ export class NodusCanvasEngine {
         const my = Math.min(this.interaction.startWorld.y, this.interaction.currentWorld.y);
         const mw = Math.abs(this.interaction.currentWorld.x - this.interaction.startWorld.x);
         const mh = Math.abs(this.interaction.currentWorld.y - this.interaction.startWorld.y);
-        ctx.save();
-        ctx.fillStyle = THEME.cobaltGlow;
-        ctx.globalAlpha = 0.45;
-        ctx.fillRect(mx, my, mw, mh);
-        ctx.restore();
-        ctx.strokeStyle = THEME.cobalt;
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(mx, my, mw, mh);
+        if (mw >= 1 || mh >= 1) {
+          const z = Math.max(0.2, this.camera.zoom);
+          ctx.save();
+          ctx.fillStyle = 'rgba(79, 140, 255, 0.14)';
+          ctx.fillRect(mx, my, mw, mh);
+          ctx.strokeStyle = THEME.cobalt;
+          ctx.lineWidth = 1.2 / z;
+          ctx.setLineDash([4 / z, 3 / z]);
+          ctx.strokeRect(mx, my, mw, mh);
+          ctx.restore();
+        }
       }
 
       ctx.restore();
@@ -721,6 +734,42 @@ export class NodusCanvasEngine {
         }
         ctx.restore();
       }
+    } else if (this.overlay.selectedNodeIds.length > 1) {
+      const selectedNodes = diagram.nodes.filter((n) => this.overlay.selectedNodeIds.includes(n.id));
+      if (selectedNodes.length > 1) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const n of selectedNodes) {
+          minX = Math.min(minX, n.x);
+          minY = Math.min(minY, n.y);
+          maxX = Math.max(maxX, n.x + n.width);
+          maxY = Math.max(maxY, n.y + n.height);
+        }
+        const pad = 6 / z;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(79, 140, 255, 0.72)';
+        ctx.lineWidth = 1.2 / z;
+        ctx.setLineDash([5 / z, 4 / z]);
+        ctx.strokeRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2);
+        ctx.setLineDash([]);
+
+        const badge = String(selectedNodes.length);
+        ctx.font = `700 ${(10 / z).toFixed(2)}px ${THEME.fontMono}`;
+        const bw = Math.max(18 / z, ctx.measureText(badge).width + 10 / z);
+        const bh = 16 / z;
+        const bx = minX - pad;
+        const by = minY - pad - bh - 4 / z;
+        drawRoundedRect(ctx, bx, by, bw, bh, 4 / z);
+        ctx.fillStyle = THEME.cobalt;
+        ctx.fill();
+        ctx.fillStyle = '#0B0D12';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badge, bx + bw * 0.5, by + bh * 0.52);
+        ctx.restore();
+      }
     }
 
     // Selected edge: bendable waypoint & segment midpoint handles
@@ -941,11 +990,12 @@ export class NodusCanvasEngine {
     }
 
     if (isSelected && !isContainer) {
+      const showYou = this.prefs.showAttributionBadges && this.overlay.selectedNodeIds.length === 1;
       return {
         borderColor: THEME.cobalt,
         glowColor: THEME.cobaltGlow,
-        badgeText: this.prefs.showAttributionBadges ? 'YOU' : undefined,
-        badgeColor: this.prefs.showAttributionBadges ? THEME.cobalt : undefined,
+        badgeText: showYou ? 'YOU' : undefined,
+        badgeColor: showYou ? THEME.cobalt : undefined,
       };
     }
 
@@ -960,29 +1010,91 @@ export class NodusCanvasEngine {
     };
   }
 
-  private hitTestNode(world: Point): DiagramNode | null {
+  private isContainerElement(el: Element | undefined): boolean {
+    if (!el) return false;
+    return (
+      el.kind.type === 'pool' ||
+      el.kind.type === 'swimlane' ||
+      el.kind.type === 'system_boundary' ||
+      el.kind.type === 'package_node' ||
+      el.kind.type === 'combined_fragment'
+    );
+  }
+
+  private hitTestContainerChrome(world: Point, node: DiagramNode, el: Element): boolean {
+    if (
+      world.x < node.x ||
+      world.x > node.x + node.width ||
+      world.y < node.y ||
+      world.y > node.y + node.height
+    ) {
+      return false;
+    }
+    const edgeTol = 10 / Math.max(0.2, this.camera.zoom);
+    const nearBorder =
+      world.x - node.x <= edgeTol ||
+      node.x + node.width - world.x <= edgeTol ||
+      world.y - node.y <= edgeTol ||
+      node.y + node.height - world.y <= edgeTol;
+    const isRowHeader = el.kind.type === 'pool' || el.kind.type === 'swimlane';
+    const inHeader = isRowHeader ? world.x - node.x <= 36 : world.y - node.y <= 32;
+    return nearBorder || inHeader;
+  }
+
+  private hitTestNode(world: Point, containersByChromeOnly = false): DiagramNode | null {
     if (!this.diagram || !this.project) return null;
     // Check non-containers first (topmost in reverse order), then containers
     const rev = [...this.diagram.nodes].reverse();
     for (const n of rev) {
       const el = this.project.elements[n.element_id];
-      const isCont =
-        el &&
-        (el.kind.type === 'pool' ||
-          el.kind.type === 'swimlane' ||
-          el.kind.type === 'system_boundary' ||
-          el.kind.type === 'package_node' ||
-          el.kind.type === 'combined_fragment');
+      const isCont = this.isContainerElement(el);
       if (!isCont && world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
         return n;
       }
     }
     for (const n of rev) {
-      if (world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
+      const el = this.project.elements[n.element_id];
+      if (containersByChromeOnly) {
+        if (el && this.isContainerElement(el) && this.hitTestContainerChrome(world, n, el)) {
+          return n;
+        }
+      } else if (world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
         return n;
       }
     }
     return null;
+  }
+
+  private blurFocusedInput(): void {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLSelectElement
+    ) {
+      active.blur();
+    }
+  }
+
+  private computeMarqueeSelectedIds(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    baseSelectedIds: string[],
+    additive: boolean,
+  ): string[] {
+    if (!this.diagram || !this.project) return baseSelectedIds;
+    const hits: string[] = [];
+    for (const n of this.diagram.nodes) {
+      const el = this.project.elements[n.element_id];
+      const isCont = this.isContainerElement(el);
+      const match = isCont
+        ? n.x >= x1 && n.y >= y1 && n.x + n.width <= x2 && n.y + n.height <= y2
+        : n.x + n.width >= x1 && n.x <= x2 && n.y + n.height >= y1 && n.y <= y2;
+      if (match) hits.push(n.id);
+    }
+    return additive ? Array.from(new Set([...baseSelectedIds, ...hits])) : hits;
   }
 
   private minSizeForElement(el: Element | undefined): { minW: number; minH: number; keepAspect: boolean } {
@@ -1004,6 +1116,8 @@ export class NodusCanvasEngine {
         return { minW: 240, minH: 100, keepAspect: false };
       case 'note':
         return { minW: 110, minH: 64, keepAspect: false };
+      case 'ep_goal':
+        return { minW: 130, minH: 72, keepAspect: false };
       default:
         return { minW: 60, minH: 44, keepAspect: false };
     }
@@ -1160,6 +1274,7 @@ export class NodusCanvasEngine {
   private onMouseDown = (e: MouseEvent): void => {
     const world = this.screenToWorld(e.clientX, e.clientY);
     if (e.button === 1 || this.activeTool === 'pan' || this.spacePanning) {
+      e.preventDefault();
       this.interaction = {
         mode: 'pan',
         startScreen: { x: e.clientX, y: e.clientY },
@@ -1170,6 +1285,7 @@ export class NodusCanvasEngine {
     }
 
     if (e.button !== 0 || !this.diagram || !this.project) return;
+    this.blurFocusedInput();
 
     // Creation tools
     if (this.activeTool !== 'select' && this.activeTool !== 'connect') {
@@ -1298,17 +1414,22 @@ export class NodusCanvasEngine {
       return;
     }
 
-    // Node hit test
-    const hitNode = this.hitTestNode(world);
+    // Node hit test (containers only match header/border so empty interiors allow marquee)
+    const hitNode = this.hitTestNode(world, true);
     if (hitNode) {
+      e.preventDefault();
+      const mod = e.shiftKey || e.ctrlKey || e.metaKey;
       let nextSelected = this.overlay.selectedNodeIds;
-      if (e.shiftKey) {
+      const collapseToNodeId =
+        !mod && nextSelected.includes(hitNode.id) && nextSelected.length > 1 ? hitNode.id : null;
+      if (mod) {
         nextSelected = nextSelected.includes(hitNode.id)
           ? nextSelected.filter((id) => id !== hitNode.id)
           : [...nextSelected, hitNode.id];
       } else if (!nextSelected.includes(hitNode.id)) {
         nextSelected = [hitNode.id];
       }
+      this.overlay = { ...this.overlay, selectedNodeIds: nextSelected, selectedEdgeId: null };
       this.callbacks.onSelect(nextSelected, null);
 
       const initialPositions = new Map<string, { x: number; y: number }>();
@@ -1338,17 +1459,29 @@ export class NodusCanvasEngine {
         startWorld: world,
         initialPositions,
         didMove: false,
+        collapseToNodeId,
       };
+      this.requestDraw();
       return;
     }
 
-    // Empty canvas -> marquee select
-    this.callbacks.onSelect([], null);
+    // Empty canvas (or empty container interior) -> marquee select
+    e.preventDefault();
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const baseSelectedIds = additive ? [...this.overlay.selectedNodeIds] : [];
+    if (!additive && (this.overlay.selectedNodeIds.length > 0 || this.overlay.selectedEdgeId !== null)) {
+      this.overlay = { ...this.overlay, selectedNodeIds: [], selectedEdgeId: null };
+      this.callbacks.onSelect([], null);
+    }
     this.interaction = {
       mode: 'marquee',
       startWorld: world,
       currentWorld: world,
+      baseSelectedIds,
+      additive,
+      lastPreviewIds: [...baseSelectedIds],
     };
+    this.requestDraw();
   };
 
   private onMouseMove = (e: MouseEvent): void => {
@@ -1363,7 +1496,7 @@ export class NodusCanvasEngine {
     const world = this.screenToWorld(e.clientX, e.clientY);
 
     if (!this.interaction) {
-      const hovered = this.hitTestNode(world);
+      const hovered = this.hitTestNode(world, this.activeTool === 'select');
       const hid = hovered?.id ?? null;
       if (hid !== this.overlay.hoveredNodeId) {
         this.callbacks.onHoverNode?.(hid);
@@ -1530,7 +1663,31 @@ export class NodusCanvasEngine {
     }
 
     if (this.interaction.mode === 'marquee') {
-      this.interaction.currentWorld = world;
+      const marquee = this.interaction;
+      marquee.currentWorld = world;
+      const x1 = Math.min(marquee.startWorld.x, world.x);
+      const y1 = Math.min(marquee.startWorld.y, world.y);
+      const x2 = Math.max(marquee.startWorld.x, world.x);
+      const y2 = Math.max(marquee.startWorld.y, world.y);
+      const threshold = 4 / Math.max(0.2, this.camera.zoom);
+      if (Math.max(x2 - x1, y2 - y1) > threshold) {
+        const nextIds = this.computeMarqueeSelectedIds(
+          x1,
+          y1,
+          x2,
+          y2,
+          marquee.baseSelectedIds,
+          marquee.additive,
+        );
+        const changed =
+          nextIds.length !== marquee.lastPreviewIds.length ||
+          nextIds.some((id, idx) => id !== marquee.lastPreviewIds[idx]);
+        if (changed) {
+          marquee.lastPreviewIds = nextIds;
+          this.overlay = { ...this.overlay, selectedNodeIds: nextIds, selectedEdgeId: null };
+          this.callbacks.onSelect(nextIds, null);
+        }
+      }
       this.requestDraw();
       return;
     }
@@ -1582,13 +1739,17 @@ export class NodusCanvasEngine {
       return;
     }
 
-    if (inter.mode === 'move_nodes' && inter.didMove) {
-      const updates: Array<{ nodeId: string; x: number; y: number }> = [];
-      for (const nid of inter.initialPositions.keys()) {
-        const n = this.diagram.nodes.find((x) => x.id === nid);
-        if (n) updates.push({ nodeId: n.id, x: n.x, y: n.y });
+    if (inter.mode === 'move_nodes') {
+      if (inter.didMove) {
+        const updates: Array<{ nodeId: string; x: number; y: number }> = [];
+        for (const nid of inter.initialPositions.keys()) {
+          const n = this.diagram.nodes.find((x) => x.id === nid);
+          if (n) updates.push({ nodeId: n.id, x: n.x, y: n.y });
+        }
+        if (updates.length > 0) this.callbacks.onMoveNodes(updates);
+      } else if (inter.collapseToNodeId) {
+        this.callbacks.onSelect([inter.collapseToNodeId], null);
       }
-      if (updates.length > 0) this.callbacks.onMoveNodes(updates);
       return;
     }
 
@@ -1597,11 +1758,18 @@ export class NodusCanvasEngine {
       const y1 = Math.min(inter.startWorld.y, inter.currentWorld.y);
       const x2 = Math.max(inter.startWorld.x, inter.currentWorld.x);
       const y2 = Math.max(inter.startWorld.y, inter.currentWorld.y);
-      if (x2 - x1 > 6 && y2 - y1 > 6) {
-        const hits = this.diagram.nodes
-          .filter((n) => n.x + n.width >= x1 && n.x <= x2 && n.y + n.height >= y1 && n.y <= y2)
-          .map((n) => n.id);
-        this.callbacks.onSelect(hits, null);
+      const threshold = 4 / Math.max(0.2, this.camera.zoom);
+      if (Math.max(x2 - x1, y2 - y1) > threshold) {
+        const finalIds = this.computeMarqueeSelectedIds(
+          x1,
+          y1,
+          x2,
+          y2,
+          inter.baseSelectedIds,
+          inter.additive,
+        );
+        this.overlay = { ...this.overlay, selectedNodeIds: finalIds, selectedEdgeId: null };
+        this.callbacks.onSelect(finalIds, null);
       }
       this.requestDraw();
       return;

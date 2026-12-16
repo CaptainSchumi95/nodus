@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   FilePlus2,
+  FolderKanban,
   FolderOpen,
   Grid,
   Info,
@@ -16,6 +17,7 @@ import {
   Plug,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings,
   Sliders,
   Sparkles,
@@ -50,7 +52,7 @@ import type {
   Project,
   UpdateStatus,
 } from '../types/nodus';
-import { FALLBACK_MODELS } from '../utils/models';
+import { FALLBACK_MODELS, PROVIDER_META, PROVIDER_ORDER } from '../utils/models';
 
 interface ProjectMetadataPayload {
   name: string;
@@ -93,6 +95,18 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
+type NavGroupId = 'app' | 'workspace' | 'ai' | 'system';
+
+interface NavTabMeta {
+  id: SettingsTab;
+  group: NavGroupId;
+  label: string;
+  desc: string;
+  scope: 'global' | 'project';
+  keywords: string;
+  icon: React.ReactNode;
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialTab = 'general',
@@ -129,6 +143,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [searchQuery, setSearchQuery] = useState('');
   const [projName, setProjName] = useState(project.name);
   const [projVersion, setProjVersion] = useState(project.version);
   const [projDesc, setProjDesc] = useState(project.description);
@@ -138,16 +153,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [customClientId, setCustomClientId] = useState('');
 
   const importRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setActiveTab(initialTab);
+      setSearchQuery('');
+      setKeyDraft('');
+    }
+    wasOpenRef.current = open;
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (open) {
-      setActiveTab(initialTab);
       setProjName(project.name);
       setProjVersion(project.version);
       setProjDesc(project.description);
       setProjDefaultDiag(project.default_diagram_id ?? '');
     }
-  }, [open, initialTab, project]);
+  }, [
+    open,
+    project.name,
+    project.version,
+    project.description,
+    project.default_diagram_id,
+  ]);
 
   const sortedDiagrams = useMemo(
     () => Object.values(project.diagrams).sort((a, b) => a.name.localeCompare(b.name)),
@@ -161,14 +191,122 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const relCount = Object.keys(project.relations).length;
   const diagCount = Object.keys(project.diagrams).length;
 
-  const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-    { id: 'general', label: t('settings.tab.general'), icon: <Sliders size={14} /> },
-    { id: 'appearance', label: t('settings.tab.appearance'), icon: <Palette size={14} /> },
-    { id: 'canvas', label: t('settings.tab.canvas'), icon: <Grid size={14} /> },
-    { id: 'editor', label: t('settings.tab.editor'), icon: <Code2 size={14} /> },
-    { id: 'project_ai', label: t('settings.tab.projectAi'), icon: <Bot size={14} /> },
-    { id: 'about', label: t('settings.tab.about'), icon: <Info size={14} /> },
+  const projDirty =
+    projName.trim() !== project.name ||
+    projVersion.trim() !== project.version ||
+    projDesc !== project.description ||
+    projDefaultDiag !== (project.default_diagram_id ?? '');
+
+  const isProviderReady = (p: CopilotProvider): boolean => {
+    if (p === 'chatgpt') return Boolean(authStatus?.chatgpt.connected);
+    if (p === 'openrouter') {
+      return Boolean(authStatus?.openrouter_connected || authStatus?.has_api_key?.openrouter);
+    }
+    if (p === 'ollama') return true;
+    return Boolean(authStatus?.has_api_key?.[p]);
+  };
+
+  const anyAiConnected =
+    Boolean(authStatus?.chatgpt.connected) ||
+    Boolean(authStatus?.openrouter_connected) ||
+    Object.values(authStatus?.has_api_key ?? {}).some(Boolean);
+  const connectedMcpCount = mcpClients.filter((c) => c.connected).length;
+  const hasUpdate = updateStatus.state === 'available';
+
+  const navTabs: NavTabMeta[] = [
+    {
+      id: 'general',
+      group: 'app',
+      label: t('settings.tab.general'),
+      desc: t('settings.desc.general'),
+      scope: 'global',
+      keywords: 'language slovak english jazyk startup export svg png theme backup import json reset',
+      icon: <Sliders size={14} />,
+    },
+    {
+      id: 'appearance',
+      group: 'app',
+      label: t('settings.tab.appearance'),
+      desc: t('settings.desc.appearance'),
+      scope: 'global',
+      keywords: 'ui scale text size font accent color farba pismo velkost density badges motion animacie',
+      icon: <Palette size={14} />,
+    },
+    {
+      id: 'canvas',
+      group: 'app',
+      label: t('settings.tab.canvas'),
+      desc: t('settings.desc.canvas'),
+      scope: 'global',
+      keywords: 'grid mriezka snap prichytavanie routing zoom dock minimap zen laser rename',
+      icon: <Grid size={14} />,
+    },
+    {
+      id: 'editor',
+      group: 'app',
+      label: t('settings.tab.editor'),
+      desc: t('settings.desc.editor'),
+      scope: 'global',
+      keywords: 'dsl code split editor wrap sync debounce font size',
+      icon: <Code2 size={14} />,
+    },
+    {
+      id: 'project',
+      group: 'workspace',
+      label: t('settings.tab.project'),
+      desc: t('settings.desc.project'),
+      scope: 'project',
+      keywords: 'project nazov verzia popis diagram priecinok folder nodus.toml workspace stats',
+      icon: <FolderKanban size={14} />,
+    },
+    {
+      id: 'ai',
+      group: 'ai',
+      label: t('settings.tab.ai'),
+      desc: t('settings.desc.ai'),
+      scope: 'global',
+      keywords: 'nodusbot ai chatgpt oauth openrouter claude gemini openai ollama api key model keyring',
+      icon: <Bot size={14} />,
+    },
+    {
+      id: 'integrations',
+      group: 'ai',
+      label: t('settings.tab.integrations'),
+      desc: t('settings.desc.integrations'),
+      scope: 'global',
+      keywords: 'mcp client cursor claude desktop gemini cli rpc sse endpoint json bridge',
+      icon: <Plug size={14} />,
+    },
+    {
+      id: 'about',
+      group: 'system',
+      label: t('settings.tab.about'),
+      desc: t('settings.desc.about'),
+      scope: 'global',
+      keywords: 'about version aktualizacie update shortcuts klavesove skratky stack rust tauri',
+      icon: <Info size={14} />,
+    },
   ];
+
+  const groupLabels: Record<NavGroupId, string> = {
+    app: t('settings.group.app'),
+    workspace: t('settings.group.workspace'),
+    ai: t('settings.group.ai'),
+    system: t('settings.group.system'),
+  };
+
+  const q = searchQuery.trim().toLowerCase();
+  const filteredTabs = q
+    ? navTabs.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          item.desc.toLowerCase().includes(q) ||
+          item.keywords.toLowerCase().includes(q),
+      )
+    : navTabs;
+
+  const groupOrder: NavGroupId[] = ['app', 'workspace', 'ai', 'system'];
+  const currentTabMeta = navTabs.find((x) => x.id === activeTab) ?? navTabs[0]!;
 
   const handleExportProfile = () => {
     const json = JSON.stringify(settings, null, 2);
@@ -250,6 +388,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { keys: ['CMD/CTRL', 'K'], label: t('settings.about.sc.palette') },
     { keys: ['CMD/CTRL', 'J'], label: t('settings.about.sc.copilot') },
     { keys: ['CMD/CTRL', 'Z / SHIFT+Z'], label: t('settings.about.sc.undo') },
+    { keys: ['DRAG'], label: t('settings.about.sc.marquee') },
+    { keys: ['SHIFT / CTRL', 'CLICK'], label: t('settings.about.sc.multiClick') },
+    { keys: ['CMD/CTRL', 'A'], label: t('settings.about.sc.selectAll') },
+    { keys: ['SPACE', 'DRAG'], label: t('settings.about.sc.pan') },
+    { keys: ['ESC'], label: t('settings.about.sc.clear') },
     { keys: ['F'], label: t('settings.about.sc.zen') },
     { keys: ['ALT', 'HOVER'], label: t('settings.about.sc.xray') },
     { keys: ['V', 'H', '0'], label: t('settings.about.sc.tools') },
@@ -264,7 +407,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Settings size={15} color="var(--accent-cobalt)" />
             <span>{t('settings.title')}</span>
             <span className="brand-beta">{APP_STAGE}</span>
-            <span className="badge-chip" style={{ background: '#0D1017', border: '1px solid var(--border-card)', color: '#94A3B8' }}>
+            <span
+              className="badge-chip"
+              style={{
+                background: '#0D1017',
+                border: '1px solid var(--border-card)',
+                color: '#94A3B8',
+              }}
+            >
               v{APP_VERSION}
             </span>
           </span>
@@ -275,23 +425,106 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="settings-body">
           <nav className="settings-nav">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`settings-nav-btn ${activeTab === item.id ? 'active' : ''}`}
-                onClick={() => setActiveTab(item.id)}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            ))}
+            <div className="settings-search-wrap">
+              <Search size={12} color="#64748B" style={{ flexShrink: 0 }} />
+              <input
+                type="text"
+                className="settings-search-input"
+                placeholder={t('settings.searchPlaceholder')}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && filteredTabs.length > 0) {
+                    setActiveTab(filteredTabs[0]!.id);
+                  }
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="dock-btn"
+                  style={{ width: 18, height: 18 }}
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+
+            {filteredTabs.length === 0 ? (
+              <div style={{ padding: '14px 8px', textAlign: 'center', fontSize: 11.5, color: '#64748B', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' }}>
+                <span>{t('settings.searchEmpty')}</span>
+                <button type="button" className="pill-btn" onClick={() => setSearchQuery('')}>
+                  {t('settings.searchReset')}
+                </button>
+              </div>
+            ) : (
+              groupOrder.map((gid) => {
+                const items = filteredTabs.filter((it) => it.group === gid);
+                if (items.length === 0) return null;
+                return (
+                  <div key={gid} className="settings-nav-group">
+                    <div className="settings-nav-group-label">{groupLabels[gid]}</div>
+                    {items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`settings-nav-btn ${activeTab === item.id ? 'active' : ''}`}
+                        onClick={() => setActiveTab(item.id)}
+                      >
+                        {item.icon}
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {item.label}
+                        </span>
+                        <span className="settings-nav-meta">
+                          {item.id === 'project' && projDirty && (
+                            <span className="settings-nav-dot warn" />
+                          )}
+                          {item.id === 'ai' && (
+                            <span className={`settings-nav-dot ${anyAiConnected ? 'ok' : ''}`} />
+                          )}
+                          {item.id === 'integrations' && connectedMcpCount > 0 && (
+                            <span className="settings-nav-count">{connectedMcpCount}</span>
+                          )}
+                          {item.id === 'about' && hasUpdate && (
+                            <span className="settings-nav-dot warn" />
+                          )}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })
+            )}
           </nav>
 
           <div className="settings-content">
+            <div className="settings-page-header">
+              <div className="settings-page-title-row">
+                <span className="settings-page-title">{currentTabMeta.label}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {currentTabMeta.id === 'project' && projDirty && (
+                    <span className="settings-dirty-pill">{t('settings.project.unsaved')}</span>
+                  )}
+                  <span
+                    className={`settings-scope-badge ${
+                      currentTabMeta.scope === 'project' ? 'is-project' : 'is-global'
+                    }`}
+                  >
+                    {currentTabMeta.scope === 'project'
+                      ? t('settings.scope.project')
+                      : t('settings.scope.global')}
+                  </span>
+                </div>
+              </div>
+              <div className="settings-page-sub">{currentTabMeta.desc}</div>
+            </div>
+
             {activeTab === 'general' && (
               <>
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.langStartup')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.general.language')}</div>
@@ -310,9 +543,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ))}
                     </div>
                   </div>
-                </div>
 
-                <div className="settings-card">
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.general.startup')}</div>
@@ -332,7 +563,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <option value="new_project_modal">{t('settings.general.startupNew')}</option>
                     </select>
                   </div>
+                </div>
 
+                <div className="settings-card">
+                  <div className="section-label">{t('settings.section.safety')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.general.confirmDelete')}</div>
@@ -347,24 +581,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       aria-pressed={settings.confirmBeforeDelete}
                     />
                   </div>
-
-                  <div className="settings-row">
-                    <div className="settings-row-info">
-                      <div className="settings-row-title">{t('settings.general.autoUpdate')}</div>
-                      <div className="settings-row-desc">{t('settings.general.autoUpdateDesc')}</div>
-                    </div>
-                    <button
-                      type="button"
-                      className={`toggle-switch ${settings.autoCheckUpdates ? 'on' : ''}`}
-                      onClick={() =>
-                        updateSettings({ autoCheckUpdates: !settings.autoCheckUpdates })
-                      }
-                      aria-pressed={settings.autoCheckUpdates}
-                    />
-                  </div>
                 </div>
 
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.export')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.general.exportTheme')}</div>
@@ -413,6 +633,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.backup')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.general.backup')}</div>
@@ -455,6 +676,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeTab === 'appearance' && (
               <>
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.scaling')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">
@@ -540,6 +762,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.theme')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.appearance.accent')}</div>
@@ -613,6 +836,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.effects')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.appearance.reducedMotion')}</div>
@@ -647,6 +871,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeTab === 'canvas' && (
               <>
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.gridSnap')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.canvas.gridStyle')}</div>
@@ -726,6 +951,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.routingNav')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.canvas.edgeRouting')}</div>
@@ -777,6 +1003,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="settings-card">
+                  <div className="section-label">{t('settings.section.workflow')}</div>
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">{t('settings.canvas.autoRename')}</div>
@@ -859,6 +1086,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'editor' && (
               <div className="settings-card">
+                <div className="section-label">{t('settings.section.dsl')}</div>
                 <div className="settings-row">
                   <div className="settings-row-info">
                     <div className="settings-row-title">
@@ -930,10 +1158,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {activeTab === 'project_ai' && (
+            {activeTab === 'project' && (
               <>
                 <div className="settings-card">
-                  <div className="section-label">{t('settings.project.section')}</div>
+                  <div className="section-label">{t('settings.section.projectMeta')}</div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px', gap: 10 }}>
                     <div>
                       <div className="section-label">{t('settings.project.name')}</div>
@@ -973,10 +1201,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="section-label">{t('settings.project.description')}</div>
                     <textarea
                       className="input-dark"
-                      rows={2}
+                      rows={3}
                       value={projDesc}
                       onChange={(e) => setProjDesc(e.target.value)}
                     />
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      disabled={savingProj || !projDirty}
+                      onClick={() => void handleSaveProject()}
+                    >
+                      <Check size={12} />
+                      <span>{t('settings.project.saveBtn')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="section-label">{t('settings.section.projectWorkspace')}</div>
+                  <div className="settings-stat-grid">
+                    <div className="settings-stat-tile">
+                      <span className="settings-stat-val">{pkgCount}</span>
+                      <span className="settings-stat-lbl">{t('settings.project.statPackages')}</span>
+                    </div>
+                    <div className="settings-stat-tile">
+                      <span className="settings-stat-val">{elCount}</span>
+                      <span className="settings-stat-lbl">{t('settings.project.statElements')}</span>
+                    </div>
+                    <div className="settings-stat-tile">
+                      <span className="settings-stat-val">{relCount}</span>
+                      <span className="settings-stat-lbl">{t('settings.project.statRelations')}</span>
+                    </div>
+                    <div className="settings-stat-tile">
+                      <span className="settings-stat-val">{diagCount}</span>
+                      <span className="settings-stat-lbl">{t('settings.project.statDiagrams')}</span>
+                    </div>
                   </div>
 
                   <div
@@ -985,25 +1247,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       gap: 10,
-                      paddingTop: 4,
+                      paddingTop: 6,
                       borderTop: '1px solid var(--border-subtle)',
                       flexWrap: 'wrap',
                     }}
                   >
-                    <div style={{ minWidth: 0 }}>
-                      <div className="mono" style={{ fontSize: 10.5, color: '#64748B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={workspaceDir ?? ''}>
-                        {t('settings.project.workspacePath')}: {workspaceDir ?? t('explorer.inMemory')}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="section-label" style={{ marginBottom: 2 }}>
+                        {t('settings.project.workspacePath')}
                       </div>
-                      <div className="mono" style={{ fontSize: 10.5, color: '#94A3B8', marginTop: 2 }}>
-                        {t('settings.project.stats', {
-                          pkgs: pkgCount,
-                          els: elCount,
-                          rels: relCount,
-                          diags: diagCount,
-                        })}
+                      <div
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          color: '#CBD5E1',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={workspaceDir ?? ''}
+                      >
+                        {workspaceDir ?? t('explorer.inMemory')}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: 6 }}>
+                    <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                       <button
                         type="button"
                         className="pill-btn"
@@ -1026,20 +1293,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <FolderOpen size={12} />
                         <span>{t('topbar.openFolder')}</span>
                       </button>
-                      <button
-                        type="button"
-                        className="pill-btn primary"
-                        disabled={savingProj}
-                        onClick={() => void handleSaveProject()}
-                      >
-                        <span>{t('settings.project.saveBtn')}</span>
-                      </button>
                     </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'ai' && (
+              <>
+                <div className="settings-card">
+                  <div className="section-label">{t('settings.section.aiProviders')}</div>
+                  <div className="settings-provider-grid">
+                    {PROVIDER_ORDER.map((p) => {
+                      const ready = isProviderReady(p);
+                      const isAct = copilotConfig.provider === p;
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          className={`settings-provider-chip ${isAct ? 'active' : ''}`}
+                          onClick={() => {
+                            setKeyDraft('');
+                            onUpdateCopilotConfig({
+                              ...copilotConfig,
+                              provider: p,
+                              api_key: '',
+                            });
+                          }}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {PROVIDER_META[p].name}
+                          </span>
+                          <span className={`settings-nav-dot ${ready ? 'ok' : ''}`} />
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 <div className="settings-card">
-                  <div className="section-label">{t('settings.ai.section')}</div>
+                  <div className="section-label">{t('settings.section.aiConfig')}</div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                     <div>
                       <div className="section-label">{t('copilot.provider')}</div>
@@ -1094,7 +1387,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <span className="badge-chip" style={{ background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}>
                                 <Check size={10} />
                                 {t('copilot.chatgptSignedIn')}
-                                {authStatus.chatgpt.email ? ` · ${authStatus.chatgpt.email}` : authStatus.chatgpt.name ? ` · ${authStatus.chatgpt.name}` : ''}
+                                {authStatus.chatgpt.email
+                                  ? ` · ${authStatus.chatgpt.email}`
+                                  : authStatus.chatgpt.name
+                                    ? ` · ${authStatus.chatgpt.name}`
+                                    : ''}
                               </span>
                               {authStatus.chatgpt.client_id && (
                                 <span className="mono" style={{ fontSize: 10, color: '#64748B' }}>
@@ -1270,101 +1567,136 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
                   ) : null}
+                </div>
+              </>
+            )}
 
-                  <div className="auth-provider-box">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <div>
-                        <div className="section-label" style={{ marginBottom: 2 }}>
-                          {t('mcp.autoConnectSection')}
-                        </div>
-                        <div style={{ fontSize: 11.5, color: '#94A3B8' }}>{t('mcp.autoConnectHint')}</div>
+            {activeTab === 'integrations' && (
+              <>
+                <div className="settings-card">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div>
+                      <div className="section-label" style={{ marginBottom: 2 }}>
+                        {t('mcp.autoConnectSection')}
                       </div>
-                      <button
-                        type="button"
-                        className="pill-btn"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(mcpSnippet);
-                          onNotify(t('mcp.copiedConfig'), 'success');
-                        }}
-                      >
-                        <Copy size={11} />
-                        <span>{t('mcp.copyJson')}</span>
-                      </button>
+                      <div style={{ fontSize: 11.5, color: '#94A3B8' }}>{t('mcp.autoConnectHint')}</div>
                     </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {mcpClients.map((client) => (
-                        <div key={client.id} className="mcp-client-row">
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <Plug size={12} color={client.connected ? '#34D399' : '#64748B'} />
-                              <span style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>
-                                {client.name}
-                              </span>
-                              <span
-                                className="badge-chip"
-                                style={{
-                                  background: client.parse_error
-                                    ? 'rgba(251, 113, 133, 0.14)'
-                                    : client.connected
-                                      ? 'rgba(52, 211, 153, 0.14)'
-                                      : 'rgba(148, 163, 184, 0.12)',
-                                  color: client.parse_error
-                                    ? '#FB7185'
-                                    : client.connected
-                                      ? '#34D399'
-                                      : '#94A3B8',
-                                }}
-                              >
-                                {client.parse_error
-                                  ? 'JSON Error'
-                                  : client.connected
-                                    ? t('mcp.statusConnected')
-                                    : t('mcp.statusNotConnected')}
-                              </span>
-                            </div>
-                            <div
-                              className="mono"
-                              style={{
-                                fontSize: 10,
-                                color: '#64748B',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                                marginTop: 2,
-                              }}
-                              title={client.config_path}
-                            >
-                              {client.config_path}
-                            </div>
-                          </div>
-                          {client.connected ? (
-                            <button
-                              type="button"
-                              className="pill-btn"
-                              disabled={mcpBusy === client.id}
-                              onClick={() => void onDisconnectMcpClient(client.id)}
-                            >
-                              {t('mcp.disconnectBtn')}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="pill-btn primary"
-                              disabled={mcpBusy === client.id}
-                              onClick={() => void onConnectMcpClient(client.id)}
-                            >
-                              {t('mcp.connectBtn')}
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="mono" style={{ fontSize: 10.5, color: '#34D399', paddingTop: 2 }}>
-                      {t('settings.ai.mcpEndpoint')}: POST http://127.0.0.1:{mcpPort}/mcp · GET /sse
-                    </div>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(mcpSnippet);
+                        onNotify(t('mcp.copiedConfig'), 'success');
+                      }}
+                    >
+                      <Copy size={11} />
+                      <span>{t('mcp.copyJson')}</span>
+                    </button>
                   </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {mcpClients.map((client) => (
+                      <div key={client.id} className="mcp-client-row">
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <Plug size={12} color={client.connected ? '#34D399' : '#64748B'} />
+                            <span style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>
+                              {client.name}
+                            </span>
+                            <span
+                              className="badge-chip"
+                              style={{
+                                background: client.parse_error
+                                  ? 'rgba(251, 113, 133, 0.14)'
+                                  : client.connected
+                                    ? 'rgba(52, 211, 153, 0.14)'
+                                    : 'rgba(148, 163, 184, 0.12)',
+                                color: client.parse_error
+                                  ? '#FB7185'
+                                  : client.connected
+                                    ? '#34D399'
+                                    : '#94A3B8',
+                              }}
+                            >
+                              {client.parse_error
+                                ? 'JSON Error'
+                                : client.connected
+                                  ? t('mcp.statusConnected')
+                                  : t('mcp.statusNotConnected')}
+                            </span>
+                          </div>
+                          <div
+                            className="mono"
+                            style={{
+                              fontSize: 10,
+                              color: '#64748B',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              marginTop: 2,
+                            }}
+                            title={client.config_path}
+                          >
+                            {client.config_path}
+                          </div>
+                        </div>
+                        {client.connected ? (
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            disabled={mcpBusy === client.id}
+                            onClick={() => void onDisconnectMcpClient(client.id)}
+                          >
+                            {t('mcp.disconnectBtn')}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="pill-btn primary"
+                            disabled={mcpBusy === client.id}
+                            onClick={() => void onConnectMcpClient(client.id)}
+                          >
+                            {t('mcp.connectBtn')}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="section-label">{t('settings.section.mcpServer')}</div>
+                  <div style={{ fontSize: 12, color: '#94A3B8', lineHeight: 1.45 }}>
+                    {t('settings.mcp.serverDesc')}
+                  </div>
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 7,
+                      border: '1px solid var(--border-subtle)',
+                      background: '#080A0F',
+                      fontSize: 11,
+                      color: '#34D399',
+                    }}
+                  >
+                    {t('settings.ai.mcpEndpoint')}: POST http://127.0.0.1:{mcpPort}/mcp · GET /sse
+                  </div>
+                  <pre
+                    className="mono"
+                    style={{
+                      margin: 0,
+                      padding: '8px 10px',
+                      borderRadius: 7,
+                      border: '1px solid var(--border-subtle)',
+                      background: '#080A0F',
+                      fontSize: 10.5,
+                      color: '#CBD5E1',
+                      overflowX: 'auto',
+                    }}
+                  >
+                    {mcpSnippet}
+                  </pre>
                 </div>
               </>
             )}
@@ -1395,6 +1727,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="settings-card">
                   <div className="section-label">{t('settings.about.updates')}</div>
+                  <div className="settings-row">
+                    <div className="settings-row-info">
+                      <div className="settings-row-title">{t('settings.general.autoUpdate')}</div>
+                      <div className="settings-row-desc">{t('settings.general.autoUpdateDesc')}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`toggle-switch ${settings.autoCheckUpdates ? 'on' : ''}`}
+                      onClick={() =>
+                        updateSettings({ autoCheckUpdates: !settings.autoCheckUpdates })
+                      }
+                      aria-pressed={settings.autoCheckUpdates}
+                    />
+                  </div>
+
                   <div className="settings-row">
                     <div className="settings-row-info">
                       <div className="settings-row-title">Nodus v{APP_VERSION}</div>

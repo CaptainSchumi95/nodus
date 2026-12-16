@@ -1247,31 +1247,77 @@ body.is-resizing-panel {
 }
 
 .modal-card.settings-modal {
-  width: min(860px, calc(94vw / var(--ui-scale, 1)));
-  height: min(630px, calc(86vh / var(--ui-scale, 1)));
+  width: min(920px, calc(94vw / var(--ui-scale, 1)));
+  height: min(670px, calc(88vh / var(--ui-scale, 1)));
 }
 
 /* Settings Dialog Layout */
 .settings-body {
   display: grid;
-  grid-template-columns: 210px 1fr;
+  grid-template-columns: 228px 1fr;
   flex: 1;
   min-height: 0;
 }
 
 .settings-nav {
   border-right: 1px solid var(--border-subtle);
-  background: rgba(11, 13, 18, 0.7);
-  padding: 10px 8px;
+  background: rgba(11, 13, 18, 0.72);
+  padding: 10px 9px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 8px;
   overflow-y: auto;
+}
+
+.settings-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(8, 10, 15, 0.9);
+  flex-shrink: 0;
+}
+
+.settings-search-wrap:focus-within {
+  border-color: var(--accent-cobalt);
+}
+
+.settings-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.settings-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-group-label {
+  padding: 2px 8px 3px;
+  font-family: var(--font-title);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #64748b;
 }
 
 .settings-nav-btn {
   width: 100%;
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
@@ -1280,9 +1326,11 @@ body.is-resizing-panel {
   font-weight: 600;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .settings-nav-btn:hover {
@@ -1296,16 +1344,118 @@ body.is-resizing-panel {
   color: var(--text-primary);
 }
 
+.settings-nav-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.settings-nav-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #475569;
+}
+
+.settings-nav-dot.ok {
+  background: #34d399;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
+}
+
+.settings-nav-dot.warn {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
+}
+
+.settings-nav-count {
+  min-width: 17px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #34d399;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .settings-content {
-  padding: 16px 18px;
+  padding: 16px 20px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
+.settings-page-header {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-page-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-page-title {
+  font-family: var(--font-title);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-primary);
+}
+
+.settings-page-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.settings-scope-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.settings-scope-badge.is-global {
+  background: rgba(148, 163, 184, 0.08);
+  color: #94a3b8;
+}
+
+.settings-scope-badge.is-project {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.settings-dirty-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fbbf24;
+}
+
 .settings-card {
-  padding: 12px 14px;
+  padding: 13px 15px;
   border-radius: 9px;
   border: 1px solid var(--border-subtle);
   background: #0d1017;
@@ -1314,11 +1464,78 @@ body.is-resizing-panel {
   gap: 10px;
 }
 
+.settings-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-stat-tile {
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: #080a0f;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-stat-val {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.settings-stat-lbl {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.settings-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.settings-provider-chip {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: #080a0f;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.settings-provider-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.settings-provider-chip.active {
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.52);
+  color: #ffffff;
+}
+
 .settings-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.settings-row + .settings-row {
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.045);
 }
 
 .settings-row-info {

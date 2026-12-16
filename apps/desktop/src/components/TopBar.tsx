@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Download,
   FilePlus2,
+  FolderKanban,
   FolderOpen,
   GitCompare,
   LayoutTemplate,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import nodusMarkUrl from '../assets/nodus-mark.svg';
 import { useI18n } from '../i18n';
-import { APP_STAGE } from '../settings/types';
+import { APP_STAGE, type SettingsTab } from '../settings/types';
 import type { Diagram, UpdateStatus, ViewMode } from '../types/nodus';
 import { diagramKindColor, renderDiagramIcon } from '../utils/diagramMeta';
 
@@ -45,7 +46,7 @@ interface TopBarProps {
   onZoomFit: () => void;
   onOpenCommandPalette: () => void;
   onOpenExport: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onOpenUpdateModal: () => void;
 }
 
@@ -246,7 +247,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             className="brand-btn"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings('general')}
             title={t('topbar.openSettings')}
           >
             <img
@@ -512,7 +513,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="context-item"
             onClick={() => {
               setProjMenuOpen(false);
-              onOpenSettings();
+              onOpenSettings('project');
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <FolderKanban size={13} color="#38BDF8" />
+              <span>{t('topbar.projectSettings')}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="context-item"
+            onClick={() => {
+              setProjMenuOpen(false);
+              onOpenSettings('general');
             }}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
