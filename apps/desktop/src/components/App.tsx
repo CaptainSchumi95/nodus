@@ -5,6 +5,7 @@ import {
   LayoutGrid,
   LayoutTemplate,
   Pencil,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import * as bridge from '../api/bridge';
@@ -17,17 +18,23 @@ import { APP_STAGE, APP_VERSION, type SettingsTab } from '../settings/types';
 import type {
   ActiveTool,
   AppStateSnapshot,
+  AuthStatus,
   CameraState,
   CopilotConfig,
   CopilotMessage,
+  CopilotUiAttachment,
+  CopilotWireMessage,
   Diagram,
   DiagramKind,
   Diagnostic,
   Element,
   GitCommitInfo,
+  McpClientStatus,
+  McpCommandInfo,
   Package,
   QuickFix,
   RelationKind,
+  UpdateStatus,
   ViewMode,
   VisualDiffReport,
   XRayImpact,
@@ -47,6 +54,7 @@ import { NewProjectModal } from './NewProjectModal';
 import { SettingsModal } from './SettingsModal';
 import { ToastStack, type ToastMessage } from './Toast';
 import { TopBar, type RecentWorkspace } from './TopBar';
+import { UpdateModal } from './UpdateModal';
 import { WorkspaceExplorer } from './WorkspaceExplorer';
 import { XRayQuickFixOverlay } from './XRayQuickFixOverlay';
 import { ZenOverlay } from './ZenOverlay';
@@ -57,11 +65,34 @@ const RECENT_WS_KEY = 'nodus.recent.workspaces';
 function loadCopilotConfig(): CopilotConfig {
   try {
     const raw = localStorage.getItem(COPILOT_STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as CopilotConfig;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CopilotConfig>;
+      return {
+        provider: parsed.provider ?? 'chatgpt',
+        api_key: '',
+        model: typeof parsed.model === 'string' ? parsed.model : '',
+        base_url: typeof parsed.base_url === 'string' ? parsed.base_url : '',
+      };
+    }
   } catch {
     // ignore invalid storage
   }
-  return { provider: 'gemini', api_key: '', model: 'gemini-2.5-flash', base_url: '' };
+  return { provider: 'chatgpt', api_key: '', model: '', base_url: '' };
+}
+
+function saveCopilotConfigSafe(cfg: CopilotConfig): void {
+  try {
+    localStorage.setItem(
+      COPILOT_STORAGE_KEY,
+      JSON.stringify({
+        provider: cfg.provider,
+        model: cfg.model,
+        base_url: cfg.base_url ?? '',
+      }),
+    );
+  } catch {
+    // ignore quota
+  }
 }
 
 function loadRecentWorkspaces(): RecentWorkspace[] {
@@ -107,6 +138,11 @@ export const App: React.FC = () => {
   const [copilotConfig, setCopilotConfig] = useState<CopilotConfig>(loadCopilotConfig);
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
   const [copilotBusy, setCopilotBusy] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authBusy, setAuthBusy] = useState<string | null>(null);
+  const [mcpClients, setMcpClients] = useState<McpClientStatus[]>([]);
+  const [mcpBusy, setMcpBusy] = useState<string | null>(null);
+  const [mcpCommandInfo, setMcpCommandInfo] = useState<McpCommandInfo | null>(null);
 
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -139,6 +175,8 @@ export const App: React.FC = () => {
   const [newDiagramDefaultKind, setNewDiagramDefaultKind] = useState<DiagramKind>('class');
   const [recentWorkspaces, setRecentWorkspaces] = useState<RecentWorkspace[]>(loadRecentWorkspaces);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle' });
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
     title: string;
     message: string;
@@ -175,6 +213,9 @@ export const App: React.FC = () => {
   const dslTimerRef = useRef<number | null>(null);
   const dslDirtyRef = useRef(false);
   const startupHandledRef = useRef(false);
+  const pendingUpdateRef = useRef<import('@tauri-apps/plugin-updater').Update | null>(null);
+  const updateBootCheckedRef = useRef(false);
+  const updateInstallingRef = useRef(false);
 
   const openSettings = useCallback((tab: SettingsTab = 'general') => {
     setSettingsTab(tab);
@@ -200,8 +241,103 @@ export const App: React.FC = () => {
     }, 3600);
   }, []);
 
+  const handleCheckUpdates = useCallback(
+    async (silent = false) => {
+      if (!bridge.isTauri()) {
+        if (!silent) {
+          notify(t('update.desktopOnly'), 'info');
+        }
+        return;
+      }
+      if (!silent) {
+        setUpdateStatus({ state: 'checking' });
+      }
+      try {
+        const { check } = await import('@tauri-apps/plugin-updater');
+        const update = await check();
+        if (update) {
+          if (pendingUpdateRef.current && pendingUpdateRef.current !== update) {
+            void pendingUpdateRef.current.close().catch(() => {});
+          }
+          pendingUpdateRef.current = update;
+          setUpdateStatus({
+            state: 'available',
+            version: update.version,
+            currentVersion: update.currentVersion,
+            date: update.date ?? null,
+            body: update.body ?? null,
+          });
+          notify(t('update.availableToast', { version: update.version }), 'info');
+        } else {
+          pendingUpdateRef.current = null;
+          setUpdateStatus({ state: 'up_to_date', checkedAt: Date.now() });
+          if (!silent) {
+            notify(t('update.upToDateToast', { version: APP_VERSION }), 'success');
+          }
+        }
+      } catch (err) {
+        if (silent) {
+          setUpdateStatus({ state: 'idle' });
+        } else {
+          const msg = err instanceof Error ? err.message : String(err);
+          setUpdateStatus({ state: 'error', message: msg });
+          notify(msg, 'error');
+        }
+      }
+    },
+    [notify, t],
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    const update = pendingUpdateRef.current;
+    if (!update || updateInstallingRef.current) return;
+    updateInstallingRef.current = true;
+    const targetVersion = update.version;
+    let downloaded = 0;
+    let total: number | null = null;
+    setUpdateStatus({ state: 'downloading', version: targetVersion, downloaded: 0, total: null });
+    try {
+      await update.downloadAndInstall((event) => {
+        if (event.event === 'Started') {
+          total = event.data.contentLength ?? null;
+          downloaded = 0;
+          setUpdateStatus({ state: 'downloading', version: targetVersion, downloaded, total });
+        } else if (event.event === 'Progress') {
+          downloaded += event.data.chunkLength;
+          setUpdateStatus({ state: 'downloading', version: targetVersion, downloaded, total });
+        } else if (event.event === 'Finished') {
+          setUpdateStatus({ state: 'installing', version: targetVersion });
+        }
+      });
+      setUpdateStatus({ state: 'installing', version: targetVersion });
+      const { relaunch } = await import('@tauri-apps/plugin-process');
+      await relaunch();
+    } catch (err) {
+      updateInstallingRef.current = false;
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateStatus({ state: 'error', message: msg });
+      notify(msg, 'error');
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    if (updateBootCheckedRef.current) return;
+    updateBootCheckedRef.current = true;
+    if (!bridge.isTauri() || !settings.autoCheckUpdates) return;
+    const timer = window.setTimeout(() => {
+      void handleCheckUpdates(true);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckUpdates, settings.autoCheckUpdates]);
+
   const recordRecentWorkspace = useCallback((snap: AppStateSnapshot) => {
     if (!snap.workspace_dir) return;
+    const normPath = snap.workspace_dir.replace(/\\/g, '/').toLowerCase();
+    const isEmptyDraft =
+      normPath.includes('/drafts/untitled-') &&
+      Object.keys(snap.project.diagrams).length === 0 &&
+      Object.keys(snap.project.elements).length === 0;
+    if (isEmptyDraft) return;
     setRecentWorkspaces((prev) => {
       const next = [
         { name: snap.project.name, path: snap.workspace_dir! },
@@ -215,6 +351,177 @@ export const App: React.FC = () => {
       return next;
     });
   }, []);
+
+  const refreshAuthAndMcp = useCallback(async () => {
+    if (!bridge.isTauri()) return;
+    try {
+      const [auth, clients, cmdInfo] = await Promise.all([
+        bridge.getAuthStatus(),
+        bridge.getMcpClientStatuses(),
+        bridge.getMcpCommandInfo(),
+      ]);
+      setAuthStatus(auth);
+      setMcpClients(clients);
+      setMcpCommandInfo(cmdInfo);
+    } catch {
+      // ignore if invoked before backend ready
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!bridge.isTauri()) return;
+    const runMigrationAndLoad = async () => {
+      try {
+        const raw = localStorage.getItem(COPILOT_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<CopilotConfig>;
+          if (parsed.api_key && parsed.api_key.trim() && parsed.provider && parsed.provider !== 'ollama') {
+            await bridge.setProviderApiKey(parsed.provider, parsed.api_key.trim());
+            saveCopilotConfigSafe({
+              provider: parsed.provider,
+              api_key: '',
+              model: parsed.model ?? '',
+              base_url: parsed.base_url ?? '',
+            });
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      await refreshAuthAndMcp();
+    };
+    void runMigrationAndLoad();
+  }, [refreshAuthAndMcp]);
+
+  const updateCopilotConfig = useCallback((next: CopilotConfig) => {
+    const cleaned = { ...next, api_key: '' };
+    setCopilotConfig(cleaned);
+    saveCopilotConfigSafe(cleaned);
+  }, []);
+
+  const handleStartChatgptOauth = useCallback(
+    async (opts?: { customClientId?: string; forceReregister?: boolean }) => {
+      setAuthBusy('chatgpt');
+      try {
+        const nextAuth = await bridge.startChatgptOauth(opts);
+        setAuthStatus(nextAuth);
+        notify(t('copilot.chatgptSignedIn'), 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setAuthBusy(null);
+      }
+    },
+    [notify, t],
+  );
+
+  const handleSignOutChatgpt = useCallback(
+    async (clearReg = false) => {
+      setAuthBusy('chatgpt');
+      try {
+        const nextAuth = await bridge.signOutChatgpt(clearReg);
+        setAuthStatus(nextAuth);
+        notify(t('copilot.chatgptSignedOut'), 'info');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setAuthBusy(null);
+      }
+    },
+    [notify, t],
+  );
+
+  const handleStartOpenrouterOauth = useCallback(async () => {
+    setAuthBusy('openrouter');
+    try {
+      const nextAuth = await bridge.startOpenrouterOauth();
+      setAuthStatus(nextAuth);
+      notify(t('copilot.openrouterSignedIn'), 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setAuthBusy(null);
+    }
+  }, [notify, t]);
+
+  const handleSignOutOpenrouter = useCallback(async () => {
+    setAuthBusy('openrouter');
+    try {
+      const nextAuth = await bridge.signOutOpenrouter();
+      setAuthStatus(nextAuth);
+      notify(t('copilot.openrouterSignedOut'), 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setAuthBusy(null);
+    }
+  }, [notify, t]);
+
+  const handleSaveApiKey = useCallback(
+    async (provider: string, apiKey: string) => {
+      setAuthBusy(`key:${provider}`);
+      try {
+        const nextAuth = await bridge.setProviderApiKey(provider, apiKey);
+        setAuthStatus(nextAuth);
+        notify(t('copilot.keySavedNotify'), 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setAuthBusy(null);
+      }
+    },
+    [notify, t],
+  );
+
+  const handleDeleteApiKey = useCallback(
+    async (provider: string) => {
+      setAuthBusy(`key:${provider}`);
+      try {
+        const nextAuth = await bridge.deleteProviderApiKey(provider);
+        setAuthStatus(nextAuth);
+        notify(t('copilot.keyDeletedNotify'), 'info');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setAuthBusy(null);
+      }
+    },
+    [notify, t],
+  );
+
+  const handleConnectMcpClient = useCallback(
+    async (clientId: string) => {
+      setMcpBusy(clientId);
+      try {
+        const next = await bridge.connectMcpClient(clientId);
+        setMcpClients(next);
+        const match = next.find((c) => c.id === clientId);
+        notify(t('mcp.connectedNotify', { name: match?.name ?? clientId }), 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setMcpBusy(null);
+      }
+    },
+    [notify, t],
+  );
+
+  const handleDisconnectMcpClient = useCallback(
+    async (clientId: string) => {
+      setMcpBusy(clientId);
+      try {
+        const next = await bridge.disconnectMcpClient(clientId);
+        setMcpClients(next);
+        const match = next.find((c) => c.id === clientId);
+        notify(t('mcp.disconnectedNotify', { name: match?.name ?? clientId }), 'info');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setMcpBusy(null);
+      }
+    },
+    [notify, t],
+  );
 
   const openTextPrompt = useCallback(
     (title: string, label: string, initialValue: string, onConfirm: (val: string) => void) => {
@@ -393,6 +700,16 @@ export const App: React.FC = () => {
     startupHandledRef.current = true;
     if (settings.startupBehavior === 'new_project_modal') {
       setNewProjectOpen(true);
+    } else if (settings.startupBehavior === 'showcase') {
+      bridge
+        .resetShowcase()
+        .then((next) => {
+          setSnapshot(next);
+          setActiveDiagramId(
+            next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null,
+          );
+        })
+        .catch(() => {});
     } else if (settings.startupBehavior === 'last_project') {
       const recent = loadRecentWorkspaces()[0];
       if (recent && recent.path && recent.path !== snapshot.workspace_dir) {
@@ -1339,14 +1656,74 @@ export const App: React.FC = () => {
   );
 
   const handleSendCopilot = useCallback(
-    async (text: string) => {
-      const nextMsgs: CopilotMessage[] = [...copilotMessages, { role: 'user', content: text }];
+    async (text: string, attachments: CopilotUiAttachment[] = []) => {
+      const effectiveText =
+        text.trim() || (attachments.length > 0 ? t('copilot.defaultAttachmentPrompt') : '');
+      if (!effectiveText && attachments.length === 0) return;
+
+      const userMsg: CopilotMessage = {
+        role: 'user',
+        content: effectiveText,
+        attachments: attachments.length > 0 ? attachments : undefined,
+      };
+      const nextMsgs: CopilotMessage[] = [...copilotMessages, userMsg];
       setCopilotMessages(nextMsgs);
       setCopilotBusy(true);
+
+      const prevDiagramIds = new Set(Object.keys(snapshot?.project.diagrams ?? {}));
+
+      // Send full image payloads for the 2 most recent attachment turns to keep IPC compact
+      const attachmentTurnIndices = nextMsgs
+        .map((m, idx) => (m.attachments && m.attachments.length > 0 ? idx : -1))
+        .filter((idx) => idx >= 0);
+      const keepFullSet = new Set(attachmentTurnIndices.slice(-2));
+
+      const wireMsgs: CopilotWireMessage[] = nextMsgs.map((m, idx) => {
+        if (!m.attachments || m.attachments.length === 0) {
+          return { role: m.role, content: m.content };
+        }
+        if (keepFullSet.has(idx)) {
+          return {
+            role: m.role,
+            content: m.content,
+            attachments: m.attachments.map((att) => ({
+              name: att.name,
+              mime_type: att.mime_type,
+              data_base64: att.data_base64,
+              extracted_text: att.extracted_text,
+            })),
+          };
+        }
+        const names = m.attachments.map((a) => a.name).join(', ');
+        return {
+          role: m.role,
+          content: `${m.content}\n[Previously attached: ${names}]`.trim(),
+        };
+      });
+
       try {
-        const resp = await bridge.copilotChat(copilotConfig, nextMsgs, activeDiagram?.name ?? null);
+        const resp = await bridge.copilotChat(
+          { ...copilotConfig, api_key: '' },
+          wireMsgs,
+          activeDiagram?.name ?? null,
+        );
         setCopilotMessages((prev) => [...prev, { role: 'assistant', content: resp.reply || 'Done.' }]);
-        await refreshState();
+        const updatedSnap = await bridge.getAppState();
+        setSnapshot(updatedSnap);
+        recordRecentWorkspace(updatedSnap);
+        const createdDiagId = Object.keys(updatedSnap.project.diagrams).find(
+          (id) => !prevDiagramIds.has(id),
+        );
+        if (createdDiagId && !activeDiagramId) {
+          setActiveDiagramId(createdDiagId);
+          setViewMode('diagram');
+          window.setTimeout(() => engineRef.current?.fitToView(), 80);
+        }
+        try {
+          setDiagnostics(await bridge.runLinter());
+        } catch {
+          // ignore
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setCopilotMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${msg}` }]);
@@ -1355,7 +1732,16 @@ export const App: React.FC = () => {
         setCopilotBusy(false);
       }
     },
-    [copilotMessages, copilotConfig, activeDiagram, refreshState, notify],
+    [
+      copilotMessages,
+      copilotConfig,
+      activeDiagram,
+      activeDiagramId,
+      snapshot,
+      recordRecentWorkspace,
+      notify,
+      t,
+    ],
   );
 
   const handleUndo = useCallback(async () => {
@@ -1777,6 +2163,24 @@ export const App: React.FC = () => {
         action: () => openSettings('general'),
       },
       {
+        id: 'app:updates',
+        label:
+          updateStatus.state === 'available'
+            ? t('app.cmd.installUpdate', { version: updateStatus.version })
+            : t('app.cmd.checkUpdates'),
+        category: t('app.cat.settings'),
+        action: () => {
+          setUpdateModalOpen(true);
+          if (
+            updateStatus.state === 'idle' ||
+            updateStatus.state === 'up_to_date' ||
+            updateStatus.state === 'error'
+          ) {
+            void handleCheckUpdates(false);
+          }
+        },
+      },
+      {
         id: 'proj:new',
         label: t('app.cmd.newEmptyProject'),
         category: t('app.cat.project'),
@@ -1878,6 +2282,8 @@ export const App: React.FC = () => {
     openWizardForKind,
     openTextPrompt,
     openSettings,
+    updateStatus,
+    handleCheckUpdates,
     t,
   ]);
 
@@ -1955,6 +2361,7 @@ export const App: React.FC = () => {
           gitStatus={snapshot.git_status}
           copilotOpen={copilotOpen}
           recentWorkspaces={recentWorkspaces}
+          updateStatus={updateStatus}
           onSelectDiagram={handleSelectDiagram}
           onDiagramContextMenu={handleDiagramContextMenu}
           onSelectMode={setViewMode}
@@ -1980,6 +2387,7 @@ export const App: React.FC = () => {
           onOpenGitModal={() => setGitModalOpen(true)}
           onOpenMcpPopover={() => setMcpOpen(true)}
           onOpenSettings={() => openSettings('general')}
+          onOpenUpdateModal={() => setUpdateModalOpen(true)}
         />
       )}
 
@@ -2102,7 +2510,7 @@ export const App: React.FC = () => {
                       </button>
                     ))}
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
                     <button type="button" className="pill-btn primary" onClick={() => openWizardForKind('class')}>
                       <LayoutTemplate size={12} />
                       <span>{t('app.openDiagramWizard')}</span>
@@ -2110,6 +2518,28 @@ export const App: React.FC = () => {
                     <button type="button" className="pill-btn" onClick={() => setNewProjectOpen(true)}>
                       <FilePlus2 size={12} />
                       <span>{t('topbar.newProject')}</span>
+                    </button>
+                  </div>
+
+                  <div style={{ borderTop: '1px solid #232938', paddingTop: 10 }}>
+                    <div className="section-label" style={{ marginBottom: 6 }}>
+                      {t('app.templatesLabel')}
+                    </div>
+                    <button
+                      type="button"
+                      className="palette-item"
+                      style={{ width: '100%', justifyContent: 'space-between' }}
+                      onClick={() => void handleResetShowcase()}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
+                        <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Sparkles size={12} color="#38BDF8" />
+                          {t('app.loadShowcaseTemplate')}
+                        </span>
+                        <span style={{ fontSize: 11, color: '#94A3B8' }}>
+                          {t('app.loadShowcaseTemplateDesc')}
+                        </span>
+                      </div>
                     </button>
                   </div>
                 </div>
@@ -2280,24 +2710,26 @@ export const App: React.FC = () => {
               open={copilotOpen}
               onClose={() => setCopilotOpen(false)}
               config={copilotConfig}
-              onUpdateConfig={(next) => {
-                setCopilotConfig(next);
-                try {
-                  localStorage.setItem(COPILOT_STORAGE_KEY, JSON.stringify(next));
-                } catch {
-                  // ignore quota
-                }
-              }}
+              onUpdateConfig={updateCopilotConfig}
+              authStatus={authStatus}
+              authBusy={authBusy}
+              onStartChatgptOauth={() => void handleStartChatgptOauth()}
+              onSignOutChatgpt={() => void handleSignOutChatgpt(false)}
+              onStartOpenrouterOauth={() => void handleStartOpenrouterOauth()}
+              onSignOutOpenrouter={() => void handleSignOutOpenrouter()}
+              onSaveApiKey={handleSaveApiKey}
+              onDeleteApiKey={handleDeleteApiKey}
               messages={copilotMessages}
               aiLog={snapshot.ai_log}
               canUndoAi={snapshot.can_undo_ai}
               lastAiLabel={snapshot.last_ai_label}
               busy={copilotBusy}
               demoScriptAvailable={demoScriptAvailable}
-              onSendPrompt={(p) => void handleSendCopilot(p)}
+              onSendPrompt={(p, atts) => void handleSendCopilot(p, atts)}
               onUndoAi={() => void handleUndoAi()}
               onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
               onOpenFullSettings={() => openSettings('project_ai')}
+              onNotify={notify}
             />
           ) : (
             <Inspector
@@ -2479,14 +2911,31 @@ export const App: React.FC = () => {
         workspaceDir={snapshot.workspace_dir}
         mcpPort={snapshot.mcp_port}
         copilotConfig={copilotConfig}
-        onUpdateCopilotConfig={(next) => {
-          setCopilotConfig(next);
-          try {
-            localStorage.setItem(COPILOT_STORAGE_KEY, JSON.stringify(next));
-          } catch {
-            // ignore quota
-          }
+        authStatus={authStatus}
+        authBusy={authBusy}
+        mcpClients={mcpClients}
+        mcpBusy={mcpBusy}
+        mcpCommandInfo={mcpCommandInfo}
+        updateStatus={updateStatus}
+        onCheckUpdates={() => void handleCheckUpdates(false)}
+        onOpenUpdateModal={() => {
+          setSettingsOpen(false);
+          setUpdateModalOpen(true);
         }}
+        onInstallUpdate={() => {
+          setSettingsOpen(false);
+          setUpdateModalOpen(true);
+          void handleInstallUpdate();
+        }}
+        onUpdateCopilotConfig={updateCopilotConfig}
+        onStartChatgptOauth={handleStartChatgptOauth}
+        onSignOutChatgpt={handleSignOutChatgpt}
+        onStartOpenrouterOauth={handleStartOpenrouterOauth}
+        onSignOutOpenrouter={handleSignOutOpenrouter}
+        onSaveApiKey={handleSaveApiKey}
+        onDeleteApiKey={handleDeleteApiKey}
+        onConnectMcpClient={handleConnectMcpClient}
+        onDisconnectMcpClient={handleDisconnectMcpClient}
         onUpdateProjectMetadata={async (payload) => {
           await execCmd({
             kind: 'update_project_metadata',
@@ -2568,8 +3017,21 @@ export const App: React.FC = () => {
         open={mcpOpen}
         mcpPort={snapshot.mcp_port}
         aiLog={snapshot.ai_log}
+        mcpClients={mcpClients}
+        mcpBusy={mcpBusy}
+        mcpCommandInfo={mcpCommandInfo}
+        onConnectMcpClient={handleConnectMcpClient}
+        onDisconnectMcpClient={handleDisconnectMcpClient}
         onNotify={notify}
         onClose={() => setMcpOpen(false)}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        status={updateStatus}
+        onCheck={() => void handleCheckUpdates(false)}
+        onInstall={() => void handleInstallUpdate()}
+        onClose={() => setUpdateModalOpen(false)}
       />
 
       <ToastStack

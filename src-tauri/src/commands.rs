@@ -15,17 +15,20 @@ use nodus_core::storage::showcase::init_showcase_workspace;
 use nodus_core::storage::{list_workspace_files, load_project, save_project};
 use nodus_mcp::{AiLogEntry, SharedEngine};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::auth::{self, AuthStatus};
 use crate::copilot::{self, CopilotConfig, CopilotMessage, CopilotResponse};
+use crate::mcp_clients::{self, McpClientStatus, McpCommandInfo};
 use crate::watcher::{start_workspace_watcher, WorkspaceWatcher};
 
 pub struct AppState {
     pub engine: SharedEngine,
     pub watcher: Arc<Mutex<Option<WorkspaceWatcher>>>,
     pub showcase_dir: PathBuf,
+    pub app_data_dir: PathBuf,
 }
 
 #[derive(Debug, Serialize)]
@@ -157,11 +160,7 @@ pub async fn create_workspace(
     let dir = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => PathBuf::from(p),
         None => {
-            let base_root = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("nodus"))
-                .join("projects");
+            let base_root = state.app_data_dir.join("projects");
             let base_slug = slugify(&trimmed_name);
             let mut candidate = base_root.join(&base_slug);
             let mut idx = 2usize;
@@ -479,6 +478,71 @@ pub async fn copilot_chat(
     active_diagram_name: Option<String>,
 ) -> Result<CopilotResponse, String> {
     copilot::run_copilot_chat(&state.engine, config, messages, active_diagram_name).await
+}
+
+#[tauri::command]
+pub async fn get_auth_status() -> Result<AuthStatus, String> {
+    auth::get_auth_status()
+}
+
+#[tauri::command]
+pub async fn set_provider_api_key(provider: String, api_key: String) -> Result<AuthStatus, String> {
+    auth::set_provider_api_key(&provider, &api_key)
+}
+
+#[tauri::command]
+pub async fn delete_provider_api_key(provider: String) -> Result<AuthStatus, String> {
+    auth::delete_provider_api_key(&provider)
+}
+
+#[tauri::command]
+pub async fn start_openrouter_oauth() -> Result<AuthStatus, String> {
+    auth::start_openrouter_oauth().await
+}
+
+#[tauri::command]
+pub async fn start_chatgpt_oauth(
+    custom_client_id: Option<String>,
+    force_reregister: Option<bool>,
+) -> Result<AuthStatus, String> {
+    auth::start_chatgpt_oauth(custom_client_id, force_reregister.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn sign_out_openrouter() -> Result<AuthStatus, String> {
+    auth::sign_out_openrouter()
+}
+
+#[tauri::command]
+pub async fn sign_out_chatgpt(
+    clear_client_registration: Option<bool>,
+) -> Result<AuthStatus, String> {
+    auth::sign_out_chatgpt(clear_client_registration.unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn get_mcp_client_statuses() -> Result<Vec<McpClientStatus>, String> {
+    Ok(mcp_clients::get_mcp_client_statuses())
+}
+
+#[tauri::command]
+pub async fn get_mcp_command_info(state: State<'_, AppState>) -> Result<McpCommandInfo, String> {
+    let port = state.engine.read().await.mcp_port;
+    Ok(mcp_clients::current_mcp_command(port))
+}
+
+#[tauri::command]
+pub async fn connect_mcp_client(
+    state: State<'_, AppState>,
+    client_id: String,
+) -> Result<Vec<McpClientStatus>, String> {
+    let port = state.engine.read().await.mcp_port;
+    mcp_clients::connect_mcp_client(&client_id, port)
+}
+
+#[tauri::command]
+pub async fn disconnect_mcp_client(client_id: String) -> Result<Vec<McpClientStatus>, String> {
+    mcp_clients::disconnect_mcp_client(&client_id)
 }
 
 async fn workspace_dir(state: &State<'_, AppState>) -> Result<PathBuf, String> {

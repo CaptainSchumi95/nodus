@@ -324,17 +324,95 @@ export interface CommandOutcome {
   changed_diagram_ids: string[];
 }
 
+export type CopilotProvider =
+  | 'chatgpt'
+  | 'openrouter'
+  | 'gemini'
+  | 'claude'
+  | 'openai'
+  | 'ollama';
+
 export interface CopilotConfig {
-  provider: 'gemini' | 'claude' | 'openai' | 'ollama';
+  provider: CopilotProvider;
   api_key: string;
   model: string;
   base_url?: string;
 }
 
+export interface CopilotAttachmentPayload {
+  name: string;
+  mime_type: string;
+  data_base64: string;
+  extracted_text?: string;
+}
+
+export interface CopilotUiAttachment extends CopilotAttachmentPayload {
+  id: string;
+  kind: 'image' | 'pdf';
+  preview_url: string;
+  page_number?: number;
+  total_pages?: number;
+  width?: number;
+  height?: number;
+}
+
 export interface CopilotMessage {
   role: 'user' | 'assistant';
   content: string;
+  attachments?: CopilotUiAttachment[];
 }
+
+export interface CopilotWireMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: CopilotAttachmentPayload[];
+}
+
+export interface ChatGptAuthInfo {
+  connected: boolean;
+  email: string | null;
+  name: string | null;
+  client_id: string | null;
+  expires_at: number | null;
+  host_id: string | null;
+}
+
+export interface AuthStatus {
+  has_api_key: Record<string, boolean>;
+  openrouter_connected: boolean;
+  chatgpt: ChatGptAuthInfo;
+}
+
+export type McpClientId = 'claude_desktop' | 'cursor' | 'gemini_cli' | 'claude_code';
+
+export interface McpClientStatus {
+  id: McpClientId | string;
+  name: string;
+  config_path: string;
+  installed_hint: boolean;
+  connected: boolean;
+  parse_error: string | null;
+}
+
+export interface McpCommandInfo {
+  command: string;
+  args: string[];
+}
+
+export type UpdateStatus =
+  | { state: 'idle' }
+  | { state: 'checking' }
+  | { state: 'up_to_date'; checkedAt: number }
+  | {
+      state: 'available';
+      version: string;
+      currentVersion: string;
+      date: string | null;
+      body: string | null;
+    }
+  | { state: 'downloading'; version: string; downloaded: number; total: number | null }
+  | { state: 'installing'; version: string }
+  | { state: 'error'; message: string };
 
 export interface ExecutedToolLog {
   name: string;

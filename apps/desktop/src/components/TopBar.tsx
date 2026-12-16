@@ -3,6 +3,7 @@ import {
   Bot,
   ChevronDown,
   Code2,
+  Download,
   FilePlus2,
   FolderOpen,
   GitBranch,
@@ -17,7 +18,7 @@ import {
 import nodusMarkUrl from '../assets/nodus-mark.svg';
 import { useI18n } from '../i18n';
 import { APP_STAGE } from '../settings/types';
-import type { Diagram, GitStatusReport, ViewMode } from '../types/nodus';
+import type { Diagram, GitStatusReport, UpdateStatus, ViewMode } from '../types/nodus';
 
 export interface RecentWorkspace {
   name: string;
@@ -36,6 +37,7 @@ interface TopBarProps {
   gitStatus: GitStatusReport | null;
   copilotOpen: boolean;
   recentWorkspaces: RecentWorkspace[];
+  updateStatus: UpdateStatus;
   onSelectDiagram: (id: string) => void;
   onDiagramContextMenu: (diagram: Diagram, clientX: number, clientY: number) => void;
   onSelectMode: (mode: ViewMode) => void;
@@ -52,6 +54,7 @@ interface TopBarProps {
   onOpenGitModal: () => void;
   onOpenMcpPopover: () => void;
   onOpenSettings: () => void;
+  onOpenUpdateModal: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -66,6 +69,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   gitStatus,
   copilotOpen,
   recentWorkspaces,
+  updateStatus,
   onSelectDiagram,
   onDiagramContextMenu,
   onSelectMode,
@@ -82,6 +86,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenGitModal,
   onOpenMcpPopover,
   onOpenSettings,
+  onOpenUpdateModal,
 }) => {
   const { t } = useI18n();
   const [projMenuOpen, setProjMenuOpen] = useState(false);
@@ -297,6 +302,38 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
 
       <div className="topbar-right">
+        {updateStatus.state === 'available' && (
+          <button
+            type="button"
+            className="pill-btn update-ready"
+            onClick={onOpenUpdateModal}
+            title={t('update.pillTitle')}
+          >
+            <Download size={12} />
+            <span>{t('update.pillAvailable', { version: updateStatus.version })}</span>
+          </button>
+        )}
+        {updateStatus.state === 'downloading' && (
+          <button
+            type="button"
+            className="pill-btn active-cyan mono"
+            onClick={onOpenUpdateModal}
+            title={t('update.downloading', { version: updateStatus.version })}
+          >
+            <span>
+              ↓{' '}
+              {updateStatus.total && updateStatus.total > 0
+                ? `${Math.min(100, Math.round((updateStatus.downloaded / updateStatus.total) * 100))}%`
+                : '...'}
+            </span>
+          </button>
+        )}
+        {updateStatus.state === 'installing' && (
+          <button type="button" className="pill-btn update-ready" onClick={onOpenUpdateModal}>
+            <span>...</span>
+          </button>
+        )}
+
         <button type="button" className="pill-btn" onClick={onOpenMcpPopover} title={t('topbar.mcpTitle')}>
           <span className="dot-live" />
           <span className="mono">MCP :{mcpPort}</span>

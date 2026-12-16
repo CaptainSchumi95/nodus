@@ -73,10 +73,29 @@ pub async fn proxy_stdio_to_http(mcp_url: &str) -> Result<()> {
             .and_then(|m| m.as_str())
             .is_some_and(|m| m.starts_with("notifications/"));
 
-        let resp_text = client.post(mcp_url, &req).await?;
-        if !is_notification && !resp_text.trim().is_empty() {
-            writeln!(out, "{resp_text}")?;
-            out.flush()?;
+        match client.post(mcp_url, &req).await {
+            Ok(resp_text) => {
+                if !is_notification && !resp_text.trim().is_empty() {
+                    writeln!(out, "{resp_text}")?;
+                    out.flush()?;
+                }
+            }
+            Err(err) => {
+                if !is_notification {
+                    let err_resp = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": req.get("id").cloned().unwrap_or(Value::Null),
+                        "error": {
+                            "code": -32000,
+                            "message": format!(
+                                "Cannot reach Nodus desktop app at {mcp_url}: {err}. Please launch Nodus first."
+                            )
+                        }
+                    });
+                    writeln!(out, "{err_resp}")?;
+                    out.flush()?;
+                }
+            }
         }
     }
 
@@ -89,9 +108,34 @@ fn reqwest_client() -> SimpleHttpPoster {
     SimpleHttpPoster
 }
 
+fn decode_chunked_body(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let trimmed = rest.trim_start_matches(['\r', '\n']);
+        let Some((len_line, after_len)) = trimmed.split_once("\r\n") else {
+            break;
+        };
+        let hex_len = len_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(hex_len, 16) else {
+            return raw.trim().to_string();
+        };
+        if size == 0 {
+            break;
+        }
+        if after_len.len() < size {
+            out.push_str(after_len);
+            break;
+        }
+        out.push_str(&after_len[..size]);
+        rest = &after_len[size..];
+    }
+    out.trim().to_string()
+}
+
 impl SimpleHttpPoster {
     async fn post(&self, url: &str, body: &Value) -> Result<String> {
-        let parsed = url.trim_start_matches("http://");
+        let parsed = url.trim().trim_end_matches('/').trim_start_matches("http://");
         let (host_port, path) = match parsed.split_once('/') {
             Some((hp, p)) => (hp, format!("/{p}")),
             None => (parsed, "/mcp".to_string()),
@@ -108,8 +152,15 @@ impl SimpleHttpPoster {
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).await?;
         let text = String::from_utf8_lossy(&buf);
-        if let Some((_, body_part)) = text.split_once("\r\n\r\n") {
-            Ok(body_part.trim().to_string())
+        if let Some((headers, body_part)) = text.split_once("\r\n\r\n") {
+            let is_chunked = headers
+                .to_ascii_lowercase()
+                .contains("transfer-encoding: chunked");
+            if is_chunked {
+                Ok(decode_chunked_body(body_part))
+            } else {
+                Ok(body_part.trim().to_string())
+            }
         } else {
             Ok(String::new())
         }

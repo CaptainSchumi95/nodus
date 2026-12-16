@@ -70,8 +70,11 @@ pub fn tool_definitions() -> Vec<Value> {
                     "attributes": { "type": "array", "items": { "type": "string" } },
                     "operations": { "type": "array", "items": { "type": "string" } },
                     "literals": { "type": "array", "items": { "type": "string" } },
+                    "documentation": { "type": "string" },
                     "x": { "type": "number" },
-                    "y": { "type": "number" }
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" }
                 },
                 "required": ["name"]
             }
@@ -111,8 +114,12 @@ pub fn tool_definitions() -> Vec<Value> {
                     "name": { "type": "string" },
                     "node_kind": { "type": "string", "enum": ["actor", "use_case", "system_boundary", "note"] },
                     "diagram": { "type": "string" },
+                    "parent": { "type": "string" },
+                    "documentation": { "type": "string" },
                     "x": { "type": "number" },
-                    "y": { "type": "number" }
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" }
                 },
                 "required": ["name", "node_kind"]
             }
@@ -140,11 +147,17 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "name": { "type": "string" },
                     "node_kind": { "type": "string", "enum": ["pool", "swimlane", "event", "task", "gateway", "data_store"] },
-                    "sub_kind": { "type": "string" },
-                    "trigger": { "type": "string" },
+                    "sub_kind": { "type": "string", "description": "Event: start|intermediate_catch|intermediate_throw|end|boundary. Task: generic|user|service|script|send|receive|manual. Gateway: exclusive|parallel|inclusive." },
+                    "trigger": { "type": "string", "enum": ["none", "message", "timer", "error", "signal", "terminate"] },
                     "diagram": { "type": "string" },
+                    "lane": { "type": "string", "description": "Optional Swimlane or Pool name/UUID to place this node inside." },
+                    "attached_to": { "type": "string", "description": "For boundary events, the host Task name or UUID to attach onto." },
+                    "cancel_activity": { "type": "boolean" },
+                    "documentation": { "type": "string" },
                     "x": { "type": "number" },
-                    "y": { "type": "number" }
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" }
                 },
                 "required": ["name", "node_kind"]
             }
@@ -158,10 +171,31 @@ pub fn tool_definitions() -> Vec<Value> {
                     "name": { "type": "string" },
                     "node_kind": { "type": "string", "enum": ["process", "goal", "information", "physical", "people", "system", "rule"] },
                     "diagram": { "type": "string" },
+                    "documentation": { "type": "string" },
                     "x": { "type": "number" },
-                    "y": { "type": "number" }
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" }
                 },
                 "required": ["name"]
+            }
+        }),
+        json!({
+            "name": "create_note",
+            "description": "Creates an annotation Note on any diagram, optionally linked to an element.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "body": { "type": "string" },
+                    "name": { "type": "string" },
+                    "diagram": { "type": "string" },
+                    "attach_to": { "type": "string", "description": "Optional target element name or UUID to connect via note_link." },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" }
+                },
+                "required": ["body"]
             }
         }),
         json!({
@@ -172,9 +206,21 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "source": { "type": "string" },
                     "target": { "type": "string" },
-                    "relation_kind": { "type": "string" },
+                    "relation_kind": {
+                        "type": "string",
+                        "enum": [
+                            "generalization", "realization", "association", "directed_association",
+                            "aggregation", "composition", "dependency", "note_link",
+                            "include", "extend",
+                            "sync_message", "async_message", "return_message", "create_message", "destroy_message",
+                            "sequence_flow", "message_flow", "data_association",
+                            "ep_input", "ep_output", "ep_control", "ep_achieve", "ep_supply"
+                        ]
+                    },
                     "diagram": { "type": "string" },
                     "label": { "type": "string" },
+                    "guard": { "type": "string" },
+                    "routing": { "type": "string", "enum": ["orthogonal", "straight"] },
                     "stereotype": { "type": "string" },
                     "source_multiplicity": { "type": "string" },
                     "target_multiplicity": { "type": "string" }
@@ -543,9 +589,13 @@ fn apply_mutating_tool_on_project(
                 .unwrap_or_else(|| project.ensure_package("domain"));
             let mut el = Element::new(pkg_id, cname, el_kind);
             el.stereotype = stereo;
+            if let Some(doc) = opt_str(args, "documentation") {
+                el.documentation = doc.to_string();
+            }
             el.last_actor = actor;
             let el_id = el.id;
-            let (w, h) = estimate_node_size(&el);
+            let (est_w, est_h) = estimate_node_size(&el);
+            let (w, h) = custom_dims(args, est_w, est_h);
             project.elements.insert(el_id, el);
 
             let diag_id = resolve_target_diagram_id(project, args, DiagramKind::Class)?;
@@ -650,14 +700,25 @@ fn apply_mutating_tool_on_project(
                 .default_package_id()
                 .unwrap_or_else(|| project.ensure_package("domain"));
             let mut el = Element::new(pkg_id, nname, el_kind);
+            if let Some(doc) = opt_str(args, "documentation") {
+                el.documentation = doc.to_string();
+            }
             el.last_actor = actor;
             let el_id = el.id;
-            let (w, h) = estimate_node_size(&el);
+            let (est_w, est_h) = estimate_node_size(&el);
+            let (w, h) = custom_dims(args, est_w, est_h);
             project.elements.insert(el_id, el);
             let diag_id = resolve_target_diagram_id(project, args, DiagramKind::UseCase)?;
             let (x, y) = next_coords(project, diag_id, args);
+            let parent_node_id = opt_str(args, "parent")
+                .and_then(|q| resolve_diagram_node_id(project, diag_id, q));
             if let Some(d) = project.diagrams.get_mut(&diag_id) {
-                d.nodes.push(DiagramNode::new(el_id, x, y, w, h));
+                let mut node = DiagramNode::new(el_id, x, y, w, h);
+                node.parent_node_id = parent_node_id;
+                if matches!(nkind, "system_boundary" | "boundary") {
+                    node.z_index = -1;
+                }
+                d.nodes.push(node);
             }
             Ok((
                 json!({ "element_id": el_id, "diagram_id": diag_id }),
@@ -721,6 +782,21 @@ fn apply_mutating_tool_on_project(
             let nkind = req_str(args, "node_kind")?;
             let sub = args.get("sub_kind").and_then(|v| v.as_str()).unwrap_or("");
             let trig = args.get("trigger").and_then(|v| v.as_str()).unwrap_or("");
+            let attached_to_id = if nkind == "event" {
+                match opt_str(args, "attached_to") {
+                    Some(q) => Some(resolve_element_id(project, q, false)?),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let cancel_activity = args
+                .get("cancel_activity")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let is_boundary_event = nkind == "event"
+                && (sub.eq_ignore_ascii_case("boundary") || attached_to_id.is_some());
+
             let el_kind = match nkind {
                 "pool" => ElementKind::Pool,
                 "swimlane" | "lane" => ElementKind::Swimlane,
@@ -733,12 +809,18 @@ fn apply_mutating_tool_on_project(
                     },
                 },
                 "event" => ElementKind::BpmnEvent {
-                    event_kind: match sub.to_lowercase().as_str() {
-                        "end" => BpmnEventKind::End,
-                        "intermediate_catch" | "intermediate" => BpmnEventKind::IntermediateCatch,
-                        "intermediate_throw" => BpmnEventKind::IntermediateThrow,
-                        "boundary" => BpmnEventKind::Boundary,
-                        _ => BpmnEventKind::Start,
+                    event_kind: if is_boundary_event {
+                        BpmnEventKind::Boundary
+                    } else {
+                        match sub.to_lowercase().as_str() {
+                            "end" => BpmnEventKind::End,
+                            "intermediate_catch" | "intermediate" => {
+                                BpmnEventKind::IntermediateCatch
+                            }
+                            "intermediate_throw" => BpmnEventKind::IntermediateThrow,
+                            "boundary" => BpmnEventKind::Boundary,
+                            _ => BpmnEventKind::Start,
+                        }
                     },
                     trigger: match trig.to_lowercase().as_str() {
                         "message" => BpmnEventTrigger::Message,
@@ -748,8 +830,8 @@ fn apply_mutating_tool_on_project(
                         "terminate" => BpmnEventTrigger::Terminate,
                         _ => BpmnEventTrigger::None,
                     },
-                    attached_to_id: None,
-                    cancel_activity: true,
+                    attached_to_id,
+                    cancel_activity,
                 },
                 _ => ElementKind::BpmnTask {
                     task_kind: match sub.to_lowercase().as_str() {
@@ -771,14 +853,34 @@ fn apply_mutating_tool_on_project(
                 .or_else(|| project.default_package_id())
                 .unwrap_or_else(|| project.ensure_package("processes"));
             let mut el = Element::new(pkg_id, nname, el_kind);
+            if let Some(doc) = opt_str(args, "documentation") {
+                el.documentation = doc.to_string();
+            }
             el.last_actor = actor;
             let el_id = el.id;
-            let (w, h) = estimate_node_size(&el);
+            let (est_w, est_h) = estimate_node_size(&el);
+            let (w, h) = custom_dims(args, est_w, est_h);
             project.elements.insert(el_id, el);
             let diag_id = resolve_target_diagram_id(project, args, DiagramKind::Bpmn)?;
             let (x, y) = next_coords(project, diag_id, args);
+            let lane_query = opt_str(args, "lane").or_else(|| opt_str(args, "parent"));
+            let parent_node_id = match lane_query {
+                Some(q) => Some(
+                    resolve_diagram_node_id(project, diag_id, q)
+                        .ok_or_else(|| NodusError::NotFound(format!("lane/parent '{q}' on diagram")))?,
+                ),
+                None => None,
+            };
             if let Some(d) = project.diagrams.get_mut(&diag_id) {
-                d.nodes.push(DiagramNode::new(el_id, x, y, w, h));
+                let mut node = DiagramNode::new(el_id, x, y, w, h);
+                node.parent_node_id = parent_node_id;
+                node.z_index = match nkind {
+                    "pool" => -2,
+                    "swimlane" | "lane" => -1,
+                    _ if is_boundary_event => 5,
+                    _ => 0,
+                };
+                d.nodes.push(node);
             }
             Ok((
                 json!({ "element_id": el_id, "diagram_id": diag_id }),
@@ -840,9 +942,13 @@ fn apply_mutating_tool_on_project(
                 .unwrap_or_else(|| project.ensure_package("business_model"));
             let mut el = Element::new(pkg_id, nname, el_kind);
             el.stereotype = stereo;
+            if let Some(doc) = opt_str(args, "documentation") {
+                el.documentation = doc.to_string();
+            }
             el.last_actor = actor;
             let el_id = el.id;
-            let (w, h) = estimate_node_size(&el);
+            let (est_w, est_h) = estimate_node_size(&el);
+            let (w, h) = custom_dims(args, est_w, est_h);
             project.elements.insert(el_id, el);
             let diag_id = resolve_target_diagram_id(project, args, DiagramKind::ErikssonPenker)?;
             let (x, y) = next_coords(project, diag_id, args);
@@ -852,6 +958,59 @@ fn apply_mutating_tool_on_project(
             Ok((
                 json!({ "element_id": el_id, "diagram_id": diag_id }),
                 format!("mcp.create_ep_process({nname})"),
+            ))
+        }
+        "create_note" => {
+            let body = req_str(args, "body")?;
+            let nname = opt_str(args, "name").unwrap_or("Note");
+            let diag_id = if let Some(dq) = opt_str(args, "diagram") {
+                resolve_diagram(project, dq)?.id
+            } else {
+                project
+                    .default_diagram_id
+                    .or_else(|| project.diagrams.keys().next().copied())
+                    .ok_or_else(|| NodusError::Validation("no diagram in project".into()))?
+            };
+            let pkg_id = project
+                .default_package_id()
+                .unwrap_or_else(|| project.ensure_package("domain"));
+            let mut el = Element::new(
+                pkg_id,
+                nname,
+                ElementKind::Note {
+                    body: body.to_string(),
+                },
+            );
+            el.last_actor = actor;
+            let el_id = el.id;
+            let (est_w, est_h) = estimate_node_size(&el);
+            let (w, h) = custom_dims(args, est_w, est_h);
+            project.elements.insert(el_id, el);
+
+            let (x, y) = next_coords(project, diag_id, args);
+            if let Some(d) = project.diagrams.get_mut(&diag_id) {
+                let mut node = DiagramNode::new(el_id, x, y, w, h);
+                node.z_index = 2;
+                d.nodes.push(node);
+            }
+
+            let mut link_id: Option<Uuid> = None;
+            if let Some(target_q) = opt_str(args, "attach_to") {
+                let target_id = resolve_element_id(project, target_q, false)?;
+                let mut rel = Relation::new(RelationKind::NoteLink, el_id, target_id);
+                rel.last_actor = actor;
+                validate_relation(project, &rel)?;
+                let rid = rel.id;
+                project.relations.insert(rid, rel);
+                if let Some(d) = project.diagrams.get_mut(&diag_id) {
+                    d.edges.push(DiagramEdge::new(rid));
+                }
+                link_id = Some(rid);
+            }
+
+            Ok((
+                json!({ "element_id": el_id, "diagram_id": diag_id, "relation_id": link_id }),
+                format!("mcp.create_note({nname})"),
             ))
         }
         "connect_nodes" => {
@@ -869,6 +1028,7 @@ fn apply_mutating_tool_on_project(
 
             let mut rel = Relation::new(rkind, src_id, dst_id);
             rel.label = args.get("label").and_then(|v| v.as_str()).map(|s| s.to_string());
+            rel.guard = args.get("guard").and_then(|v| v.as_str()).map(|s| s.to_string());
             rel.stereotype = args
                 .get("stereotype")
                 .and_then(|v| v.as_str())
@@ -902,7 +1062,14 @@ fn apply_mutating_tool_on_project(
 
             if let Some(did) = diag_id {
                 if let Some(d) = project.diagrams.get_mut(&did) {
-                    d.edges.push(DiagramEdge::new(rid));
+                    let mut edge = DiagramEdge::new(rid);
+                    if let Some(routing) = opt_str(args, "routing") {
+                        edge.routing = match routing {
+                            "straight" => EdgeRouting::Straight,
+                            _ => EdgeRouting::Orthogonal,
+                        };
+                    }
+                    d.edges.push(edge);
                 }
             }
             Ok((
@@ -1077,6 +1244,54 @@ fn next_coords(project: &Project, diagram_id: Uuid, args: &Value) -> (f64, f64) 
         x.unwrap_or(100.0 + (col as f64) * 280.0),
         y.unwrap_or(100.0 + (row as f64) * 210.0),
     )
+}
+
+fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn custom_dims(args: &Value, default_w: f64, default_h: f64) -> (f64, f64) {
+    let w = args
+        .get("width")
+        .and_then(|v| v.as_f64())
+        .filter(|v| *v > 10.0)
+        .unwrap_or(default_w);
+    let h = args
+        .get("height")
+        .and_then(|v| v.as_f64())
+        .filter(|v| *v > 10.0)
+        .unwrap_or(default_h);
+    (w, h)
+}
+
+fn resolve_diagram_node_id(project: &Project, diagram_id: Uuid, query: &str) -> Option<Uuid> {
+    let diag = project.diagrams.get(&diagram_id)?;
+    if let Ok(uuid) = Uuid::parse_str(query) {
+        if let Some(node) = diag.nodes.iter().find(|n| n.id == uuid || n.element_id == uuid) {
+            return Some(node.id);
+        }
+    }
+    // Prefer Swimlane / Pool matches by name first, then any element on diagram
+    diag.nodes
+        .iter()
+        .find(|n| {
+            project.elements.get(&n.element_id).is_some_and(|e| {
+                e.name.eq_ignore_ascii_case(query)
+                    && matches!(e.kind, ElementKind::Swimlane | ElementKind::Pool)
+            })
+        })
+        .or_else(|| {
+            diag.nodes.iter().find(|n| {
+                project
+                    .elements
+                    .get(&n.element_id)
+                    .is_some_and(|e| e.name.eq_ignore_ascii_case(query))
+            })
+        })
+        .map(|n| n.id)
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {

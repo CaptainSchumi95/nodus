@@ -1,6 +1,7 @@
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 export const APP_STAGE = 'BETA';
 export const SETTINGS_STORAGE_KEY = 'nodus.app.settings.v1';
+const EMPTY_STARTUP_MIGRATION_KEY = 'nodus.migrated.emptyStartup.v1';
 
 export type Locale = 'en' | 'sk';
 export type AccentPreset = 'cobalt' | 'cyan' | 'violet' | 'emerald' | 'amber' | 'rose';
@@ -8,7 +9,7 @@ export type UiFontPreset = 'condensed' | 'system' | 'mono';
 export type UiDensity = 'compact' | 'comfortable' | 'spacious';
 export type GridStyle = 'dots' | 'lines' | 'cross' | 'none';
 export type MinimapMode = 'xray' | 'always' | 'off';
-export type StartupBehavior = 'showcase' | 'last_project' | 'new_project_modal';
+export type StartupBehavior = 'empty' | 'last_project' | 'showcase' | 'new_project_modal';
 export type ExportThemePref = 'dark' | 'light';
 export type SettingsTab =
   | 'general'
@@ -41,6 +42,7 @@ export interface AppSettings {
   locale: Locale;
   startupBehavior: StartupBehavior;
   confirmBeforeDelete: boolean;
+  autoCheckUpdates: boolean;
   defaultExportTheme: ExportThemePref;
   pngExportScale: 1 | 2 | 3;
 
@@ -75,8 +77,9 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   locale: 'en',
-  startupBehavior: 'showcase',
+  startupBehavior: 'empty',
   confirmBeforeDelete: true,
+  autoCheckUpdates: true,
   defaultExportTheme: 'dark',
   pngExportScale: 2,
 
@@ -130,10 +133,11 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     locale: pickOne(obj.locale, ['en', 'sk'] as const, DEFAULT_SETTINGS.locale),
     startupBehavior: pickOne(
       obj.startupBehavior,
-      ['showcase', 'last_project', 'new_project_modal'] as const,
+      ['empty', 'last_project', 'showcase', 'new_project_modal'] as const,
       DEFAULT_SETTINGS.startupBehavior,
     ),
     confirmBeforeDelete: bool('confirmBeforeDelete', DEFAULT_SETTINGS.confirmBeforeDelete),
+    autoCheckUpdates: bool('autoCheckUpdates', DEFAULT_SETTINGS.autoCheckUpdates),
     defaultExportTheme: pickOne(
       obj.defaultExportTheme,
       ['dark', 'light'] as const,
@@ -195,8 +199,20 @@ export function sanitizeSettings(raw: unknown): AppSettings {
 export function loadAppSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    return sanitizeSettings(JSON.parse(raw));
+    if (!raw) {
+      localStorage.setItem(EMPTY_STARTUP_MIGRATION_KEY, '1');
+      return { ...DEFAULT_SETTINGS };
+    }
+    const parsed = sanitizeSettings(JSON.parse(raw));
+    if (!localStorage.getItem(EMPTY_STARTUP_MIGRATION_KEY)) {
+      localStorage.setItem(EMPTY_STARTUP_MIGRATION_KEY, '1');
+      if (parsed.startupBehavior === 'showcase') {
+        const migrated = { ...parsed, startupBehavior: 'empty' as const };
+        saveAppSettings(migrated);
+        return migrated;
+      }
+    }
+    return parsed;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

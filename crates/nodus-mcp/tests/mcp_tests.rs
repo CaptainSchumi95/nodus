@@ -116,3 +116,99 @@ async fn mcp_initialize_list_create_batch_undo_and_svg() {
         .unwrap();
     assert_eq!(health["status"], "ok");
 }
+
+#[tokio::test]
+async fn mcp_bpmn_lane_boundary_guard_and_note() {
+    let proj = nodus_core::model::Project::new("Empty");
+    let engine = EngineState::shared(proj, None, false);
+
+    let batch_resp = handle_json_rpc(
+        &engine,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "nodus/batch",
+            "params": {
+                "label": "Create BPMN process with lanes and boundary error",
+                "calls": [
+                    {
+                        "name": "create_diagram",
+                        "arguments": { "name": "Order Approval", "kind": "bpmn" }
+                    },
+                    {
+                        "name": "create_bpmn_node",
+                        "arguments": { "name": "Sales Pool", "node_kind": "pool", "diagram": "Order Approval" }
+                    },
+                    {
+                        "name": "create_bpmn_node",
+                        "arguments": { "name": "Clerk Lane", "node_kind": "swimlane", "diagram": "Order Approval", "lane": "Sales Pool" }
+                    },
+                    {
+                        "name": "create_bpmn_node",
+                        "arguments": { "name": "Review Order", "node_kind": "task", "sub_kind": "user", "diagram": "Order Approval", "lane": "Clerk Lane" }
+                    },
+                    {
+                        "name": "create_bpmn_node",
+                        "arguments": {
+                            "name": "Validation Failed",
+                            "node_kind": "event",
+                            "sub_kind": "boundary",
+                            "trigger": "error",
+                            "diagram": "Order Approval",
+                            "lane": "Clerk Lane",
+                            "attached_to": "Review Order"
+                        }
+                    },
+                    {
+                        "name": "create_bpmn_node",
+                        "arguments": { "name": "Reject Notice", "node_kind": "task", "sub_kind": "send", "diagram": "Order Approval", "lane": "Clerk Lane" }
+                    },
+                    {
+                        "name": "connect_nodes",
+                        "arguments": {
+                            "source": "Validation Failed",
+                            "target": "Reject Notice",
+                            "relation_kind": "sequence_flow",
+                            "diagram": "Order Approval",
+                            "guard": "invalid == true"
+                        }
+                    },
+                    {
+                        "name": "create_note",
+                        "arguments": {
+                            "body": "Imported from Modelio BPMN",
+                            "diagram": "Order Approval",
+                            "attach_to": "Review Order"
+                        }
+                    }
+                ]
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch_resp["result"]["count"], 8);
+
+    let st = engine.read().await;
+    let p = st.bus.project();
+    let diag = p.find_diagram_by_name_or_slug("Order Approval").unwrap();
+    let lane_el = p.find_element_by_name("Clerk Lane").unwrap();
+    let lane_node = diag.nodes.iter().find(|n| n.element_id == lane_el.id).unwrap();
+    let task_el = p.find_element_by_name("Review Order").unwrap();
+    let task_node = diag.nodes.iter().find(|n| n.element_id == task_el.id).unwrap();
+    assert_eq!(task_node.parent_node_id, Some(lane_node.id));
+
+    let err_el = p.find_element_by_name("Validation Failed").unwrap();
+    match &err_el.kind {
+        nodus_core::model::ElementKind::BpmnEvent { attached_to_id, .. } => {
+            assert_eq!(*attached_to_id, Some(task_el.id));
+        }
+        other => panic!("expected BpmnEvent, got {other:?}"),
+    }
+
+    assert!(p.relations.values().any(|r| r.guard.as_deref() == Some("invalid == true")));
+    assert!(p
+        .relations
+        .values()
+        .any(|r| r.kind == nodus_core::model::RelationKind::NoteLink));
+}

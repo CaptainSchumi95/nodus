@@ -1,13 +1,16 @@
 import type {
   AppStateSnapshot,
+  AuthStatus,
   CommandOutcome,
   CopilotConfig,
-  CopilotMessage,
+  CopilotWireMessage,
   CopilotResponse,
   DiagramKind,
   Diagnostic,
   GitCommitInfo,
   GitStatusReport,
+  McpClientStatus,
+  McpCommandInfo,
   QuickFix,
   VisualDiffReport,
   XRayImpact,
@@ -191,10 +194,60 @@ export async function runPythonScript(relPath: string): Promise<string> {
 
 export async function copilotChat(
   config: CopilotConfig,
-  messages: CopilotMessage[],
+  messages: CopilotWireMessage[],
   activeDiagramName: string | null,
 ): Promise<CopilotResponse> {
   return tauriInvoke('copilot_chat', { config, messages, activeDiagramName });
+}
+
+export async function getAuthStatus(): Promise<AuthStatus> {
+  return tauriInvoke('get_auth_status');
+}
+
+export async function setProviderApiKey(provider: string, apiKey: string): Promise<AuthStatus> {
+  return tauriInvoke('set_provider_api_key', { provider, apiKey });
+}
+
+export async function deleteProviderApiKey(provider: string): Promise<AuthStatus> {
+  return tauriInvoke('delete_provider_api_key', { provider });
+}
+
+export async function startOpenrouterOauth(): Promise<AuthStatus> {
+  return tauriInvoke('start_openrouter_oauth');
+}
+
+export async function startChatgptOauth(opts?: {
+  customClientId?: string;
+  forceReregister?: boolean;
+}): Promise<AuthStatus> {
+  return tauriInvoke('start_chatgpt_oauth', {
+    customClientId: opts?.customClientId ?? null,
+    forceReregister: opts?.forceReregister ?? false,
+  });
+}
+
+export async function signOutOpenrouter(): Promise<AuthStatus> {
+  return tauriInvoke('sign_out_openrouter');
+}
+
+export async function signOutChatgpt(clearClientRegistration = false): Promise<AuthStatus> {
+  return tauriInvoke('sign_out_chatgpt', { clearClientRegistration });
+}
+
+export async function getMcpClientStatuses(): Promise<McpClientStatus[]> {
+  return tauriInvoke('get_mcp_client_statuses');
+}
+
+export async function getMcpCommandInfo(): Promise<McpCommandInfo> {
+  return tauriInvoke('get_mcp_command_info');
+}
+
+export async function connectMcpClient(clientId: string): Promise<McpClientStatus[]> {
+  return tauriInvoke('connect_mcp_client', { clientId });
+}
+
+export async function disconnectMcpClient(clientId: string): Promise<McpClientStatus[]> {
+  return tauriInvoke('disconnect_mcp_client', { clientId });
 }
 
 export async function pickWorkspaceFolder(): Promise<string | null> {

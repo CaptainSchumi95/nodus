@@ -9,10 +9,17 @@ import {
   FolderOpen,
   Grid,
   Info,
+  KeyRound,
+  LogIn,
+  LogOut,
   Palette,
+  Plug,
+  RefreshCw,
   RotateCcw,
   Settings,
   Sliders,
+  Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -33,7 +40,15 @@ import {
   type UiDensity,
   type UiFontPreset,
 } from '../settings/types';
-import type { CopilotConfig, Project } from '../types/nodus';
+import type {
+  AuthStatus,
+  CopilotConfig,
+  CopilotProvider,
+  McpClientStatus,
+  McpCommandInfo,
+  Project,
+  UpdateStatus,
+} from '../types/nodus';
 
 interface ProjectMetadataPayload {
   name: string;
@@ -50,7 +65,24 @@ interface SettingsModalProps {
   workspaceDir: string | null;
   mcpPort: number;
   copilotConfig: CopilotConfig;
+  authStatus: AuthStatus | null;
+  authBusy: string | null;
+  mcpClients: McpClientStatus[];
+  mcpBusy: string | null;
+  mcpCommandInfo: McpCommandInfo | null;
+  updateStatus: UpdateStatus;
+  onCheckUpdates: () => void;
+  onOpenUpdateModal: () => void;
+  onInstallUpdate: () => void;
   onUpdateCopilotConfig: (next: CopilotConfig) => void;
+  onStartChatgptOauth: (opts?: { customClientId?: string; forceReregister?: boolean }) => Promise<void> | void;
+  onSignOutChatgpt: (clearRegistration?: boolean) => Promise<void> | void;
+  onStartOpenrouterOauth: () => Promise<void> | void;
+  onSignOutOpenrouter: () => Promise<void> | void;
+  onSaveApiKey: (provider: string, apiKey: string) => Promise<void> | void;
+  onDeleteApiKey: (provider: string) => Promise<void> | void;
+  onConnectMcpClient: (clientId: string) => Promise<void> | void;
+  onDisconnectMcpClient: (clientId: string) => Promise<void> | void;
   onUpdateProjectMetadata: (payload: ProjectMetadataPayload) => Promise<void> | void;
   onOpenNewProject: () => void;
   onOpenWorkspace: () => void;
@@ -65,7 +97,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   workspaceDir,
   mcpPort,
   copilotConfig,
+  authStatus,
+  authBusy,
+  mcpClients,
+  mcpBusy,
+  mcpCommandInfo,
+  updateStatus,
+  onCheckUpdates,
+  onOpenUpdateModal,
+  onInstallUpdate,
   onUpdateCopilotConfig,
+  onStartChatgptOauth,
+  onSignOutChatgpt,
+  onStartOpenrouterOauth,
+  onSignOutOpenrouter,
+  onSaveApiKey,
+  onDeleteApiKey,
+  onConnectMcpClient,
+  onDisconnectMcpClient,
   onUpdateProjectMetadata,
   onOpenNewProject,
   onOpenWorkspace,
@@ -81,6 +130,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [projDesc, setProjDesc] = useState(project.description);
   const [projDefaultDiag, setProjDefaultDiag] = useState<string>(project.default_diagram_id ?? '');
   const [savingProj, setSavingProj] = useState(false);
+  const [keyDraft, setKeyDraft] = useState('');
+  const [customClientId, setCustomClientId] = useState('');
 
   const importRef = useRef<HTMLInputElement | null>(null);
 
@@ -163,15 +214,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const mcpSnippet = JSON.stringify(
     {
       mcpServers: {
-        nodus: {
-          command: 'nodus',
-          args: ['mcp', '--rpc-url', `http://127.0.0.1:${mcpPort}`],
-        },
+        nodus: mcpCommandInfo
+          ? { command: mcpCommandInfo.command, args: mcpCommandInfo.args }
+          : {
+              command: 'nodus',
+              args: ['mcp', '--rpc-url', `http://127.0.0.1:${mcpPort}`],
+            },
       },
     },
     null,
     2,
   );
+
+  const modelPlaceholderByProvider: Record<CopilotProvider, string> = {
+    chatgpt: 'gpt-5.4',
+    openrouter: 'google/gemini-2.5-flash',
+    gemini: 'gemini-2.5-flash',
+    claude: 'claude-sonnet-4-20250514',
+    openai: 'gpt-4o-mini',
+    ollama: 'llama3.2-vision',
+  };
 
   const uiPresets = [0.85, 1.0, 1.1, 1.2, 1.3];
   const shortcuts: Array<{ keys: string[]; label: string }> = [
@@ -249,14 +311,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <select
                       className="input-dark"
-                      style={{ width: 210 }}
+                      style={{ width: 220 }}
                       value={settings.startupBehavior}
                       onChange={(e) =>
                         updateSettings({ startupBehavior: e.target.value as StartupBehavior })
                       }
                     >
-                      <option value="showcase">{t('settings.general.startupShowcase')}</option>
+                      <option value="empty">{t('settings.general.startupEmpty')}</option>
                       <option value="last_project">{t('settings.general.startupLast')}</option>
+                      <option value="showcase">{t('settings.general.startupShowcase')}</option>
                       <option value="new_project_modal">{t('settings.general.startupNew')}</option>
                     </select>
                   </div>
@@ -273,6 +336,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         updateSettings({ confirmBeforeDelete: !settings.confirmBeforeDelete })
                       }
                       aria-pressed={settings.confirmBeforeDelete}
+                    />
+                  </div>
+
+                  <div className="settings-row">
+                    <div className="settings-row-info">
+                      <div className="settings-row-title">{t('settings.general.autoUpdate')}</div>
+                      <div className="settings-row-desc">{t('settings.general.autoUpdateDesc')}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`toggle-switch ${settings.autoCheckUpdates ? 'on' : ''}`}
+                      onClick={() =>
+                        updateSettings({ autoCheckUpdates: !settings.autoCheckUpdates })
+                      }
+                      aria-pressed={settings.autoCheckUpdates}
                     />
                   </div>
                 </div>
@@ -959,16 +1037,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <select
                         className="input-dark"
                         value={copilotConfig.provider}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          setKeyDraft('');
                           onUpdateCopilotConfig({
                             ...copilotConfig,
                             provider: e.target.value as CopilotConfig['provider'],
-                          })
-                        }
+                            api_key: '',
+                          });
+                        }}
                       >
-                        <option value="gemini">Google Gemini</option>
-                        <option value="claude">Anthropic Claude</option>
-                        <option value="openai">OpenAI</option>
+                        <option value="chatgpt">ChatGPT (Sign in · Plus / Pro / Team)</option>
+                        <option value="openrouter">OpenRouter (1-Click Sign in · Multi-LLM)</option>
+                        <option value="gemini">Google Gemini (API Key)</option>
+                        <option value="claude">Anthropic Claude (API Key)</option>
+                        <option value="openai">OpenAI Platform (API Key)</option>
                         <option value="ollama">Local Ollama</option>
                       </select>
                     </div>
@@ -977,7 +1059,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <input
                         className="input-dark mono"
                         value={copilotConfig.model}
-                        placeholder={t('copilot.modelPlaceholder')}
+                        placeholder={modelPlaceholderByProvider[copilotConfig.provider]}
                         onChange={(e) =>
                           onUpdateCopilotConfig({ ...copilotConfig, model: e.target.value })
                         }
@@ -985,13 +1067,135 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <div className="section-label">
-                      {copilotConfig.provider === 'ollama'
-                        ? t('settings.ai.ollamaUrl')
-                        : t('settings.ai.apiKey')}
+                  {copilotConfig.provider === 'chatgpt' && (
+                    <div className="auth-provider-box">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                        <div style={{ fontSize: 12, color: '#94A3B8', flex: 1, minWidth: 220 }}>
+                          {t('settings.ai.chatgptDesc')}
+                          {authStatus?.chatgpt.connected && (
+                            <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span className="badge-chip" style={{ background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}>
+                                <Check size={10} />
+                                {t('copilot.chatgptSignedIn')}
+                                {authStatus.chatgpt.email ? ` · ${authStatus.chatgpt.email}` : authStatus.chatgpt.name ? ` · ${authStatus.chatgpt.name}` : ''}
+                              </span>
+                              {authStatus.chatgpt.client_id && (
+                                <span className="mono" style={{ fontSize: 10, color: '#64748B' }}>
+                                  {t('settings.ai.clientIdTag', { id: authStatus.chatgpt.client_id.slice(0, 18) })}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          {authStatus?.chatgpt.connected ? (
+                            <button
+                              type="button"
+                              className="pill-btn"
+                              disabled={authBusy === 'chatgpt'}
+                              onClick={() => void onSignOutChatgpt(false)}
+                            >
+                              <LogOut size={12} />
+                              <span>{t('copilot.signOut')}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="pill-btn primary"
+                              disabled={authBusy === 'chatgpt'}
+                              onClick={() =>
+                                void onStartChatgptOauth({
+                                  customClientId: customClientId.trim() || undefined,
+                                })
+                              }
+                            >
+                              <LogIn size={12} />
+                              <span>
+                                {authBusy === 'chatgpt'
+                                  ? t('copilot.chatgptSigningIn')
+                                  : t('copilot.chatgptSignIn')}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <details style={{ fontSize: 11.5, color: '#64748B' }}>
+                        <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
+                          {t('settings.ai.chatgptAdvanced')}
+                        </summary>
+                        <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' }}>
+                          <input
+                            className="input-dark mono"
+                            placeholder={t('settings.ai.chatgptCustomClient')}
+                            value={customClientId}
+                            onChange={(e) => setCustomClientId(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            disabled={authBusy === 'chatgpt'}
+                            onClick={() =>
+                              void onStartChatgptOauth({
+                                customClientId: customClientId.trim() || undefined,
+                                forceReregister: true,
+                              })
+                            }
+                          >
+                            <RotateCcw size={11} />
+                            <span>{t('settings.ai.chatgptReregister')}</span>
+                          </button>
+                        </div>
+                      </details>
                     </div>
-                    {copilotConfig.provider === 'ollama' ? (
+                  )}
+
+                  {copilotConfig.provider === 'openrouter' && (
+                    <div className="auth-provider-box">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                        <div style={{ fontSize: 12, color: '#94A3B8', flex: 1, minWidth: 220 }}>
+                          {t('settings.ai.openrouterDesc')}
+                          {authStatus?.openrouter_connected && (
+                            <div style={{ marginTop: 4 }}>
+                              <span className="badge-chip" style={{ background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}>
+                                <Check size={10} />
+                                {t('copilot.openrouterSignedIn')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        {authStatus?.openrouter_connected ? (
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            disabled={authBusy === 'openrouter'}
+                            onClick={() => void onSignOutOpenrouter()}
+                          >
+                            <LogOut size={12} />
+                            <span>{t('copilot.disconnect')}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="pill-btn primary"
+                            disabled={authBusy === 'openrouter'}
+                            onClick={() => void onStartOpenrouterOauth()}
+                          >
+                            <LogIn size={12} />
+                            <span>
+                              {authBusy === 'openrouter'
+                                ? t('copilot.openrouterSigningIn')
+                                : t('copilot.openrouterSignIn')}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {copilotConfig.provider === 'ollama' ? (
+                    <div>
+                      <div className="section-label">{t('settings.ai.ollamaUrl')}</div>
                       <input
                         className="input-dark mono"
                         value={copilotConfig.base_url ?? 'http://127.0.0.1:11434'}
@@ -999,49 +1203,150 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onUpdateCopilotConfig({ ...copilotConfig, base_url: e.target.value })
                         }
                       />
-                    ) : (
-                      <input
-                        type="password"
-                        className="input-dark mono"
-                        placeholder={t('copilot.apiKeyPlaceholder')}
-                        value={copilotConfig.api_key}
-                        onChange={(e) =>
-                          onUpdateCopilotConfig({ ...copilotConfig, api_key: e.target.value })
-                        }
-                      />
-                    )}
-                  </div>
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '8px 10px',
-                      borderRadius: 7,
-                      background: '#080A0F',
-                      border: '1px solid var(--border-subtle)',
-                    }}
-                  >
+                    </div>
+                  ) : copilotConfig.provider !== 'chatgpt' ? (
                     <div>
-                      <div className="section-label" style={{ marginBottom: 2 }}>
-                        {t('settings.ai.mcpEndpoint')}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span className="section-label" style={{ marginBottom: 0 }}>
+                          {t('settings.ai.apiKey')}
+                        </span>
+                        {authStatus?.has_api_key?.[copilotConfig.provider] && (
+                          <span className="badge-chip" style={{ background: 'rgba(52, 211, 153, 0.14)', color: '#34D399' }}>
+                            <KeyRound size={10} />
+                            {t('copilot.savedInKeyring')}
+                          </span>
+                        )}
                       </div>
-                      <div className="mono" style={{ fontSize: 11, color: '#34D399' }}>
-                        POST http://127.0.0.1:{mcpPort}/mcp · GET /sse
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          type="password"
+                          className="input-dark mono"
+                          placeholder={t('copilot.apiKeyPlaceholder')}
+                          value={keyDraft}
+                          onChange={(e) => setKeyDraft(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="pill-btn primary"
+                          disabled={!keyDraft.trim() || authBusy === `key:${copilotConfig.provider}`}
+                          onClick={async () => {
+                            const val = keyDraft.trim();
+                            if (!val) return;
+                            await onSaveApiKey(copilotConfig.provider, val);
+                            setKeyDraft('');
+                          }}
+                        >
+                          <Check size={12} />
+                          <span>{t('copilot.saveKey')}</span>
+                        </button>
+                        {authStatus?.has_api_key?.[copilotConfig.provider] && (
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            disabled={authBusy === `key:${copilotConfig.provider}`}
+                            onClick={() => void onDeleteApiKey(copilotConfig.provider)}
+                            title={t('copilot.clearKey')}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="pill-btn"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(mcpSnippet);
-                        onNotify(t('mcp.copiedConfig'), 'success');
-                      }}
-                    >
-                      <Copy size={11} />
-                      <span>{t('mcp.copyJson')}</span>
-                    </button>
+                  ) : null}
+
+                  <div className="auth-provider-box">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div>
+                        <div className="section-label" style={{ marginBottom: 2 }}>
+                          {t('mcp.autoConnectSection')}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#94A3B8' }}>{t('mcp.autoConnectHint')}</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(mcpSnippet);
+                          onNotify(t('mcp.copiedConfig'), 'success');
+                        }}
+                      >
+                        <Copy size={11} />
+                        <span>{t('mcp.copyJson')}</span>
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {mcpClients.map((client) => (
+                        <div key={client.id} className="mcp-client-row">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <Plug size={12} color={client.connected ? '#34D399' : '#64748B'} />
+                              <span style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>
+                                {client.name}
+                              </span>
+                              <span
+                                className="badge-chip"
+                                style={{
+                                  background: client.parse_error
+                                    ? 'rgba(251, 113, 133, 0.14)'
+                                    : client.connected
+                                      ? 'rgba(52, 211, 153, 0.14)'
+                                      : 'rgba(148, 163, 184, 0.12)',
+                                  color: client.parse_error
+                                    ? '#FB7185'
+                                    : client.connected
+                                      ? '#34D399'
+                                      : '#94A3B8',
+                                }}
+                              >
+                                {client.parse_error
+                                  ? 'JSON Error'
+                                  : client.connected
+                                    ? t('mcp.statusConnected')
+                                    : t('mcp.statusNotConnected')}
+                              </span>
+                            </div>
+                            <div
+                              className="mono"
+                              style={{
+                                fontSize: 10,
+                                color: '#64748B',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                marginTop: 2,
+                              }}
+                              title={client.config_path}
+                            >
+                              {client.config_path}
+                            </div>
+                          </div>
+                          {client.connected ? (
+                            <button
+                              type="button"
+                              className="pill-btn"
+                              disabled={mcpBusy === client.id}
+                              onClick={() => void onDisconnectMcpClient(client.id)}
+                            >
+                              {t('mcp.disconnectBtn')}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="pill-btn primary"
+                              disabled={mcpBusy === client.id}
+                              onClick={() => void onConnectMcpClient(client.id)}
+                            >
+                              {t('mcp.connectBtn')}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="mono" style={{ fontSize: 10.5, color: '#34D399', paddingTop: 2 }}>
+                      {t('settings.ai.mcpEndpoint')}: POST http://127.0.0.1:{mcpPort}/mcp · GET /sse
+                    </div>
                   </div>
                 </div>
               </>
@@ -1069,6 +1374,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div style={{ fontSize: 12.5, color: '#94A3B8', maxWidth: 480, lineHeight: 1.5 }}>
                     {t('settings.about.tagline')}
                   </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="section-label">{t('settings.about.updates')}</div>
+                  <div className="settings-row">
+                    <div className="settings-row-info">
+                      <div className="settings-row-title">Nodus v{APP_VERSION}</div>
+                      <div className="settings-row-desc">
+                        {updateStatus.state === 'available'
+                          ? t('update.readyDesc', { version: updateStatus.version })
+                          : updateStatus.state === 'downloading'
+                            ? t('update.downloading', { version: updateStatus.version })
+                            : updateStatus.state === 'installing'
+                              ? t('update.installing', { version: updateStatus.version })
+                              : updateStatus.state === 'checking'
+                                ? t('update.checking')
+                                : updateStatus.state === 'up_to_date'
+                                  ? t('update.upToDateMsg', { version: APP_VERSION })
+                                  : updateStatus.state === 'error'
+                                    ? updateStatus.message
+                                    : t('update.idleMsg', { version: APP_VERSION })}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        disabled={
+                          updateStatus.state === 'checking' ||
+                          updateStatus.state === 'downloading' ||
+                          updateStatus.state === 'installing'
+                        }
+                        onClick={onCheckUpdates}
+                      >
+                        <RefreshCw size={12} />
+                        <span>{t('update.checkBtn')}</span>
+                      </button>
+                      {updateStatus.state === 'available' && (
+                        <>
+                          <button type="button" className="pill-btn" onClick={onOpenUpdateModal}>
+                            <span>{t('update.modalTitle')}</span>
+                          </button>
+                          <button type="button" className="pill-btn primary" onClick={onInstallUpdate}>
+                            <Sparkles size={12} />
+                            <span>{t('update.installRestartBtn')}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {updateStatus.state === 'downloading' && (
+                    <div className="update-progress-track">
+                      <div
+                        className={`update-progress-fill ${
+                          !updateStatus.total || updateStatus.total <= 0 ? 'indeterminate' : ''
+                        }`}
+                        style={{
+                          width:
+                            updateStatus.total && updateStatus.total > 0
+                              ? `${Math.min(100, Math.round((updateStatus.downloaded / updateStatus.total) * 100))}%`
+                              : '45%',
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="settings-card">
