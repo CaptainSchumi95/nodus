@@ -1,0 +1,394 @@
+export type ActorTag = 'human' | 'ai_agent' | 'script' | 'file_watcher' | 'system';
+
+export type Visibility = 'public' | 'private' | 'protected' | 'package';
+
+export interface Attribute {
+  id: string;
+  visibility: Visibility;
+  name: string;
+  type_name: string;
+  default_value: string | null;
+  is_static: boolean;
+}
+
+export interface Parameter {
+  name: string;
+  type_name: string;
+}
+
+export interface Operation {
+  id: string;
+  visibility: Visibility;
+  name: string;
+  params: Parameter[];
+  return_type: string | null;
+  is_abstract: boolean;
+  is_static: boolean;
+}
+
+export type LifelineRole = 'actor' | 'service' | 'entity' | 'boundary' | 'database' | 'generic';
+export type CombinedFragmentOp = 'alt' | 'opt' | 'loop' | 'break' | 'par';
+
+export interface FragmentOperand {
+  guard: string;
+}
+
+export type BpmnEventKind = 'start' | 'intermediate_catch' | 'intermediate_throw' | 'end' | 'boundary';
+export type BpmnEventTrigger = 'none' | 'message' | 'timer' | 'error' | 'signal' | 'terminate';
+export type BpmnTaskKind = 'generic' | 'user' | 'service' | 'script' | 'send' | 'receive' | 'manual';
+export type BpmnGatewayKind = 'exclusive' | 'parallel' | 'inclusive';
+export type EpResourceKind = 'information' | 'physical' | 'people' | 'system';
+
+export type ElementKind =
+  | { type: 'class'; data: { is_active: boolean; attributes: Attribute[]; operations: Operation[] } }
+  | { type: 'abstract_class'; data: { attributes: Attribute[]; operations: Operation[] } }
+  | { type: 'interface'; data: { attributes: Attribute[]; operations: Operation[] } }
+  | { type: 'enum'; data: { literals: string[] } }
+  | { type: 'package_node' }
+  | { type: 'actor' }
+  | { type: 'use_case'; data: { extension_points: string[] } }
+  | { type: 'system_boundary' }
+  | { type: 'lifeline'; data: { role: LifelineRole; represents_element_id: string | null } }
+  | { type: 'combined_fragment'; data: { operator: CombinedFragmentOp; operands: FragmentOperand[] } }
+  | { type: 'note'; data: { body: string } }
+  | { type: 'pool' }
+  | { type: 'swimlane' }
+  | { type: 'bpmn_event'; data: { event_kind: BpmnEventKind; trigger: BpmnEventTrigger; attached_to_id: string | null; cancel_activity: boolean } }
+  | { type: 'bpmn_task'; data: { task_kind: BpmnTaskKind; implementation: string | null } }
+  | { type: 'bpmn_gateway'; data: { gateway_kind: BpmnGatewayKind } }
+  | { type: 'data_store'; data: { capacity: string | null } }
+  | { type: 'ep_process'; data: { owner: string | null } }
+  | { type: 'ep_resource'; data: { resource_kind: EpResourceKind; is_rule: boolean } }
+  | { type: 'ep_goal'; data: { metric: string | null } };
+
+export interface Element {
+  id: string;
+  package_id: string;
+  name: string;
+  stereotype: string | null;
+  documentation: string;
+  tags: Record<string, string>;
+  kind: ElementKind;
+  last_actor: ActorTag;
+  updated_at: string;
+}
+
+export type RelationKind =
+  | 'generalization'
+  | 'realization'
+  | 'association'
+  | 'directed_association'
+  | 'aggregation'
+  | 'composition'
+  | 'dependency'
+  | 'note_link'
+  | 'include'
+  | 'extend'
+  | 'sync_message'
+  | 'async_message'
+  | 'return_message'
+  | 'create_message'
+  | 'destroy_message'
+  | 'sequence_flow'
+  | 'message_flow'
+  | 'data_association'
+  | 'ep_input'
+  | 'ep_output'
+  | 'ep_control'
+  | 'ep_achieve'
+  | 'ep_supply';
+
+export interface Relation {
+  id: string;
+  kind: RelationKind;
+  source_id: string;
+  target_id: string;
+  label: string | null;
+  stereotype: string | null;
+  source_multiplicity: string | null;
+  target_multiplicity: string | null;
+  guard: string | null;
+  order: number;
+  fragment_id: string | null;
+  operand_index: number | null;
+  last_actor: ActorTag;
+}
+
+export type DiagramKind = 'class' | 'use_case' | 'sequence' | 'bpmn' | 'eriksson_penker';
+export type PortSide = 'auto' | 'top' | 'right' | 'bottom' | 'left';
+export type EdgeRouting = 'orthogonal' | 'straight';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface CameraState {
+  pan_x: number;
+  pan_y: number;
+  zoom: number;
+}
+
+export interface DiagramNode {
+  id: string;
+  element_id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pinned: boolean;
+  parent_node_id: string | null;
+  z_index: number;
+  walkthrough_step: number | null;
+  collapsed: boolean;
+  accent_override: string | null;
+}
+
+export interface DiagramEdge {
+  id: string;
+  relation_id: string;
+  routing: EdgeRouting;
+  source_port: PortSide;
+  target_port: PortSide;
+  waypoints: Point[];
+  label_offset: Point | null;
+  y_position: number | null;
+}
+
+export interface WalkthroughStep {
+  step: number;
+  title: string;
+  description: string;
+  focus_element_ids: string[];
+}
+
+export interface Diagram {
+  id: string;
+  name: string;
+  kind: DiagramKind;
+  file_slug: string;
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+  camera: CameraState;
+  walkthrough: WalkthroughStep[];
+}
+
+export interface Package {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  file_slug: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  packages: Record<string, Package>;
+  elements: Record<string, Element>;
+  relations: Record<string, Relation>;
+  diagrams: Record<string, Diagram>;
+  default_diagram_id: string | null;
+}
+
+export interface AiAttribution {
+  element_id: string;
+  actor: ActorTag;
+  batch_id: string;
+  summary: string;
+  timestamp: string;
+}
+
+export interface AiLogEntry {
+  id: string;
+  timestamp: string;
+  actor: ActorTag;
+  tool_name: string;
+  status: string;
+  summary: string;
+}
+
+export interface GitFileStatus {
+  path: string;
+  status: 'M' | 'A' | 'D' | string;
+}
+
+export interface GitStatusReport {
+  initialized: boolean;
+  branch: string;
+  ahead: number;
+  behind: number;
+  dirty_count: number;
+  files: GitFileStatus[];
+  has_remote: boolean;
+}
+
+export interface GitCommitInfo {
+  hash: string;
+  short_hash: string;
+  message: string;
+  author: string;
+  timestamp: number;
+}
+
+export type DiffState = 'added' | 'modified' | 'removed' | 'unchanged';
+
+export interface MemberDiff {
+  text: string;
+  state: DiffState;
+}
+
+export interface NodeDiff {
+  element_id: string;
+  name: string;
+  state: DiffState;
+  member_diffs: MemberDiff[];
+  base_node: DiagramNode | null;
+  head_node: DiagramNode | null;
+}
+
+export interface EdgeDiff {
+  relation_id: string;
+  source_id: string;
+  target_id: string;
+  state: DiffState;
+  label: string | null;
+}
+
+export interface VisualDiffReport {
+  base_ref: string;
+  head_ref: string;
+  diagram_id: string;
+  added_count: number;
+  modified_count: number;
+  removed_count: number;
+  node_diffs: NodeDiff[];
+  edge_diffs: EdgeDiff[];
+}
+
+export interface XRayImpact {
+  element_id: string;
+  incoming_count: number;
+  outgoing_count: number;
+  impact_radius: number;
+  diagram_count: number;
+  incoming_element_ids: string[];
+  outgoing_element_ids: string[];
+  cycle_element_ids: string[];
+  cycle_relation_ids: string[];
+}
+
+export type QuickFixKind =
+  | { kind: 'extract_interface'; source_id: string; target_id: string; interface_name: string }
+  | { kind: 'reverse_dependency'; relation_id: string }
+  | { kind: 'remove_relation'; relation_id: string }
+  | { kind: 'remove_element'; element_id: string }
+  | { kind: 'add_ep_placeholder'; diagram_id: string; process_id: string; missing_role: string };
+
+export interface QuickFix {
+  id: string;
+  label: string;
+  kind: QuickFixKind;
+}
+
+export interface Diagnostic {
+  id: string;
+  code: string;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+  diagram_id: string | null;
+  element_ids: string[];
+  relation_ids: string[];
+  quick_fix: QuickFix | null;
+}
+
+export interface AppStateSnapshot {
+  project: Project;
+  can_undo: boolean;
+  can_redo: boolean;
+  can_undo_ai: boolean;
+  last_ai_label: string | null;
+  ai_attributions: Record<string, AiAttribution>;
+  ai_log: AiLogEntry[];
+  mcp_port: number;
+  workspace_dir: string | null;
+  workspace_files: string[];
+  git_status: GitStatusReport | null;
+}
+
+export interface CommandOutcome {
+  batch_id: string;
+  created_ids: string[];
+  changed_element_ids: string[];
+  changed_diagram_ids: string[];
+}
+
+export interface CopilotConfig {
+  provider: 'gemini' | 'claude' | 'openai' | 'ollama';
+  api_key: string;
+  model: string;
+  base_url?: string;
+}
+
+export interface CopilotMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface ExecutedToolLog {
+  name: string;
+  status: string;
+  summary: string;
+}
+
+export interface CopilotResponse {
+  reply: string;
+  tool_calls: ExecutedToolLog[];
+}
+
+export type ViewMode = 'diagram' | 'xray' | 'git_diff';
+
+export type ActiveTool =
+  | 'select'
+  | 'pan'
+  | 'connect'
+  | 'create_class'
+  | 'create_abstract_class'
+  | 'create_interface'
+  | 'create_enum'
+  | 'create_package_node'
+  | 'create_note'
+  | 'add_attribute'
+  | 'add_operation'
+  | 'add_literal'
+  | 'create_actor'
+  | 'create_use_case'
+  | 'create_boundary'
+  | 'create_lifeline_actor'
+  | 'create_lifeline'
+  | 'create_lifeline_db'
+  | 'create_fragment_alt'
+  | 'create_fragment_opt'
+  | 'create_fragment_loop'
+  | 'create_bpmn_pool'
+  | 'create_bpmn_lane'
+  | 'create_bpmn_start'
+  | 'create_bpmn_intermediate'
+  | 'create_bpmn_end'
+  | 'create_bpmn_boundary_error'
+  | 'create_bpmn_task'
+  | 'create_bpmn_task_user'
+  | 'create_bpmn_task_send'
+  | 'create_bpmn_task_script'
+  | 'create_bpmn_gateway_xor'
+  | 'create_bpmn_gateway_and'
+  | 'create_bpmn_gateway_or'
+  | 'create_bpmn_datastore'
+  | 'create_ep_process'
+  | 'create_ep_goal'
+  | 'create_ep_info'
+  | 'create_ep_physical'
+  | 'create_ep_rule'
+  | 'create_ep_people'
+  | 'create_ep_system';

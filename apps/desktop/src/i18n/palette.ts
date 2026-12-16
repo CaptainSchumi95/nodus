@@ -1,0 +1,398 @@
+import {
+  DIAGRAM_TYPE_CATALOG,
+  findToolHint,
+  getDockTools,
+  getPaletteSections,
+  RELATION_OPTIONS,
+  type DiagramTypeInfo,
+  type PaletteSection,
+  type RelationOption,
+  type ToolSpec,
+} from '../canvas/palette';
+import type { Locale } from '../settings/types';
+import type { ActiveTool, DiagramKind, RelationKind } from '../types/nodus';
+
+const SK_DIAGRAM_CATALOG: Record<
+  DiagramKind,
+  { group: DiagramTypeInfo['group']; title: string; defaultName: string; description: string }
+> = {
+  class: {
+    group: 'UML 2.5',
+    title: 'Diagram tried (Class)',
+    defaultName: 'Diagram tried',
+    description:
+      'Modeluje doménové entity, triedy, rozhrania, enumy, atribúty, operácie a štrukturálne vzťahy (dedičnosť, kompozícia, závislosti).',
+  },
+  use_case: {
+    group: 'UML 2.5',
+    title: 'Diagram prípadov použitia',
+    defaultName: 'Prípady použitia',
+    description:
+      'Zachytáva externých aktérov, hranice systému, funkčné prípady použitia a závislosti <<include>> / <<extend>>.',
+  },
+  sequence: {
+    group: 'UML 2.5',
+    title: 'Sekvenčný diagram',
+    defaultName: 'Sekvenčný diagram',
+    description:
+      'Vizualizuje chronologickú výmenu správ medzi účastníkmi (lifelines), aktivačné bloky a kombinované fragmenty alt / opt / loop.',
+  },
+  bpmn: {
+    group: 'BPMN 2.0',
+    title: 'BPMN procesný diagram',
+    defaultName: 'BPMN proces',
+    description:
+      'Modeluje biznis procesy naprieč bazénmi, dráhami, udalosťami, úlohami, bránami a dátovými úložiskami.',
+  },
+  eriksson_penker: {
+    group: 'Business Modeling',
+    title: 'Eriksson-Penker proces',
+    defaultName: 'Eriksson-Penker proces',
+    description:
+      'Modeluje procesy na vysokej úrovni so vstupmi, výstupmi, riadiacimi pravidlami, cieľmi (<<achieve>>) a podpornými zdrojmi.',
+  },
+};
+
+const SK_RELATIONS: Record<RelationKind, { label: string; description: string }> = {
+  association: { label: 'Asociácia', description: 'Štrukturálny vzťah medzi dvoma prvkami' },
+  directed_association: { label: 'Smerovaná asoc.', description: 'Navigovateľná asociácia smerom k cieľu' },
+  aggregation: { label: 'Agregácia', description: 'Zdieľané vlastníctvo celok–časť (prázdny kosoštvorec)' },
+  composition: { label: 'Kompozícia', description: 'Výlučné životné vlastníctvo (plný kosoštvorec)' },
+  generalization: { label: 'Generalizácia', description: 'Dedičnosť triedy alebo rozhrania (plná šípka)' },
+  realization: { label: 'Realizácia', description: 'Trieda implementuje rozhranie (čiarkovaná šípka)' },
+  dependency: { label: 'Závislosť', description: 'Použitie alebo závislosť medzi prvkami (čiarkovaná)' },
+  note_link: { label: 'Prepojenie pozn.', description: 'Pripája dokumentačnú poznámku k prvku modelu' },
+  include: { label: '<<include>>', description: 'Základný prípad použitia vždy volá cieľový prípad' },
+  extend: { label: '<<extend>>', description: 'Voliteľné rozšírenie pripojené k základnému prípadu' },
+  sync_message: { label: 'Synchrónne volanie', description: 'Blokujúce synchrónne volanie (plná šípka)' },
+  async_message: { label: 'Asynchrónne volanie', description: 'Asynchrónny signál / správa (otvorená šípka)' },
+  return_message: { label: 'Návratová správa', description: 'Odpoveď späť volajúcemu (čiarkovaná šípka)' },
+  create_message: { label: 'Vytvorenie', description: 'Inštancuje cieľového účastníka' },
+  destroy_message: { label: 'Zničenie', description: 'Ukončí životnosť cieľového účastníka' },
+  sequence_flow: { label: 'Sekvenčný tok', description: 'Poradie riadenia medzi úlohami, bránami a udalosťami' },
+  message_flow: { label: 'Tok správ', description: 'Komunikácia medzi bazénmi alebo dráhami (čiarkovaná)' },
+  data_association: { label: 'Dátová väzba', description: 'Číta alebo zapisuje do dátového úložiska' },
+  ep_input: { label: 'Vstup', description: 'Informačný alebo fyzický vstup spracovaný procesom' },
+  ep_output: { label: 'Výstup', description: 'Fyzický alebo informačný výstup vytvorený procesom' },
+  ep_control: { label: '<<control>>', description: 'Pravidlo alebo politika riadiaca proces' },
+  ep_achieve: { label: '<<achieve>>', description: 'Cieľ dosiahnutý vykonaním procesu (čiarkovaná)' },
+  ep_supply: { label: '<<supply>>', description: 'Ľudia alebo IT systém podporujúci proces' },
+};
+
+const SK_TOOLS: Partial<
+  Record<ActiveTool, { label: string; shortLabel: string; description: string; hint: string }>
+> = {
+  create_class: {
+    label: 'Trieda',
+    shortLabel: 'Trieda',
+    description: 'Vytvoriť konkrétnu UML triedu',
+    hint: 'TRIEDA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_abstract_class: {
+    label: 'Abstraktná trieda',
+    shortLabel: 'Abstr.',
+    description: 'Vytvoriť abstraktnú UML triedu',
+    hint: 'ABSTRAKTNÁ TRIEDA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_interface: {
+    label: 'Rozhranie',
+    shortLabel: 'Rozhr.',
+    description: 'Vytvoriť UML <<interface>> kontrakt',
+    hint: 'ROZHRANIE · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_enum: {
+    label: 'Enumerácia',
+    shortLabel: 'Enum',
+    description: 'Vytvoriť UML <<enum>> so zoznamom hodnôt',
+    hint: 'ENUM · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_package_node: {
+    label: 'Balík (Package)',
+    shortLabel: 'Balík',
+    description: 'Vložiť UML kontajner balíka',
+    hint: 'BALÍK · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_note: {
+    label: 'Poznámka',
+    shortLabel: 'Pozn.',
+    description: 'Vložiť dokumentačnú poznámku',
+    hint: 'POZNÁMKA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  add_attribute: {
+    label: 'Atribút',
+    shortLabel: 'Atrib.',
+    description: 'Kliknutím na Triedu/Rozhranie pridáte atribút',
+    hint: 'ATRIBÚT · Kliknite na Triedu alebo Rozhranie na plátne · Esc zrušiť',
+  },
+  add_operation: {
+    label: 'Operácia',
+    shortLabel: 'Metóda()',
+    description: 'Kliknutím na Triedu/Rozhranie pridáte metódu',
+    hint: 'OPERÁCIA · Kliknite na Triedu alebo Rozhranie na plátne · Esc zrušiť',
+  },
+  add_literal: {
+    label: 'Hodnota enumu',
+    shortLabel: 'Hodnota',
+    description: 'Kliknutím na Enum pridáte konštantu',
+    hint: 'HODNOTA ENUMU · Kliknite na uzol Enum na plátne · Esc zrušiť',
+  },
+  create_actor: {
+    label: 'Aktér',
+    shortLabel: 'Aktér',
+    description: 'Vytvoriť externú rolu aktéra',
+    hint: 'AKTÉR · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_use_case: {
+    label: 'Prípad použitia',
+    shortLabel: 'Use Case',
+    description: 'Vytvoriť elipsu prípadu použitia',
+    hint: 'PRÍPAD POUŽITIA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_boundary: {
+    label: 'Hranica systému',
+    shortLabel: 'Hranica',
+    description: 'Vložiť rám hranice systému',
+    hint: 'HRANICA SYSTÉMU · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_lifeline_actor: {
+    label: 'Aktér (Lifeline)',
+    shortLabel: 'Aktér',
+    description: 'Pridať účastníka typu Aktér',
+    hint: 'AKTÉR (LIFELINE) · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_lifeline: {
+    label: 'Služba (Lifeline)',
+    shortLabel: 'Účastník',
+    description: 'Pridať účastníka typu Služba / Objekt',
+    hint: 'ÚČASTNÍK · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_lifeline_db: {
+    label: 'Databáza (Lifeline)',
+    shortLabel: 'Databáza',
+    description: 'Pridať účastníka typu Databáza',
+    hint: 'DATABÁZA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_fragment_alt: {
+    label: 'ALT fragment',
+    shortLabel: 'Alt',
+    description: 'Vložiť podmienený fragment ALT [if / else]',
+    hint: 'ALT FRAGMENT · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_fragment_opt: {
+    label: 'OPT fragment',
+    shortLabel: 'Opt',
+    description: 'Vložiť voliteľný fragment OPT',
+    hint: 'OPT FRAGMENT · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_fragment_loop: {
+    label: 'LOOP fragment',
+    shortLabel: 'Loop',
+    description: 'Vložiť opakovací fragment LOOP',
+    hint: 'LOOP FRAGMENT · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_pool: {
+    label: 'Bazén (2 dráhy)',
+    shortLabel: 'Bazén',
+    description: 'Vytvoriť kontajner Pool s dvoma dráhami',
+    hint: 'BPMN BAZÉN · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_lane: {
+    label: 'Dráha (Swimlane)',
+    shortLabel: 'Dráha',
+    description: 'Pridať vodorovnú dráhu (Swimlane)',
+    hint: 'DRÁHA (SWIMLANE) · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_start: {
+    label: 'Začiatok (Start)',
+    shortLabel: 'Start',
+    description: 'BPMN počiatočná udalosť',
+    hint: 'POČIATOČNÁ UDALOSŤ · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_intermediate: {
+    label: 'Správa (Event)',
+    shortLabel: 'Správa',
+    description: 'Priebežná udalosť zachytenia/odoslania správy',
+    hint: 'UDALOSŤ SPRÁVY · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_boundary_error: {
+    label: 'Chybová hranica',
+    shortLabel: 'Chyba',
+    description: 'Kliknutím na Úlohu pripojíte chybovú hraničnú udalosť',
+    hint: 'CHYBOVÁ HRANICA · Kliknite na BPMN Úlohu pre pripojenie · Esc zrušiť',
+  },
+  create_bpmn_end: {
+    label: 'Koniec (End)',
+    shortLabel: 'Koniec',
+    description: 'BPMN koncová udalosť procesu',
+    hint: 'KONCOVÁ UDALOSŤ · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_task: {
+    label: 'Servisná úloha',
+    shortLabel: 'Úloha',
+    description: 'Automatizovaná servisná úloha BPMN',
+    hint: 'BPMN ÚLOHA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_task_user: {
+    label: 'Používateľská úloha',
+    shortLabel: 'User',
+    description: 'Úloha vyžadujúca ľudskú interakciu',
+    hint: 'USER ÚLOHA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_task_send: {
+    label: 'Odosielacia úloha',
+    shortLabel: 'Odoslať',
+    description: 'Úloha odoslania odchádzajúcej správy',
+    hint: 'SEND ÚLOHA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_task_script: {
+    label: 'Skriptová úloha',
+    shortLabel: 'Skript',
+    description: 'Úloha vykonávajúca skript',
+    hint: 'SCRIPT ÚLOHA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_gateway_xor: {
+    label: 'Výlučná brána (X)',
+    shortLabel: 'XOR',
+    description: 'BPMN exkluzívne vetvenie (X)',
+    hint: 'XOR BRÁNA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_gateway_and: {
+    label: 'Paralelná brána (+)',
+    shortLabel: 'AND',
+    description: 'Paralelné vetvenie a spojenie (+)',
+    hint: 'AND BRÁNA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_gateway_or: {
+    label: 'Inkluzívna brána (O)',
+    shortLabel: 'OR',
+    description: 'Inkluzívna podmienená brána (O)',
+    hint: 'OR BRÁNA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_bpmn_datastore: {
+    label: 'Dátové úložisko',
+    shortLabel: 'Úložisko',
+    description: 'Valec perzistentného dátového úložiska BPMN',
+    hint: 'DÁTOVÉ ÚLOŽISKO · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_ep_process: {
+    label: 'Proces',
+    shortLabel: 'Proces',
+    description: 'Eriksson-Penker <<process>> šípka',
+    hint: 'EP PROCES · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_ep_goal: {
+    label: 'Cieľ',
+    shortLabel: 'Cieľ',
+    description: 'Biznis <<goal>> obláčik',
+    hint: 'EP CIEĽ · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_ep_info: {
+    label: 'Informácia',
+    shortLabel: 'Info',
+    description: 'Informačný vstup/výstup',
+    hint: 'EP INFORMÁCIA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_ep_rule: {
+    label: 'Riadiace pravidlo',
+    shortLabel: 'Pravidlo',
+    description: 'Riadiace pravidlo alebo SLA politika',
+    hint: 'EP PRAVIDLO · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_ep_people: {
+    label: 'Ľudia / Tím',
+    shortLabel: 'Ľudia',
+    description: 'Podporný tím alebo ľudská rola',
+    hint: 'EP ĽUDIA · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_ep_physical: {
+    label: 'Fyzický objekt',
+    shortLabel: 'Fyzický',
+    description: 'Fyzický materiál alebo zásielka',
+    hint: 'EP FYZICKÝ OBJEKT · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+  create_ep_system: {
+    label: 'IT systém',
+    shortLabel: 'Systém',
+    description: 'Podporný softvérový / ERP systém',
+    hint: 'EP IT SYSTÉM · Kliknite na plátno pre umiestnenie · Esc zrušiť',
+  },
+};
+
+const SK_SECTIONS: Record<string, string> = {
+  'Links & Relations': 'Väzby a prepojenia',
+  'Class Model': 'Model tried',
+  'Class Features': 'Členy triedy',
+  'Use Case Elements': 'Prvky prípadov použitia',
+  'Participants & Fragments': 'Účastníci a fragmenty',
+  'Containers & Data': 'Kontajnery a dáta',
+  Events: 'Udalosti',
+  'Tasks & Gateways': 'Úlohy a brány',
+  'Business Process Elements': 'Prvky biznis procesu',
+  Common: 'Spoločné',
+};
+
+function localizeTool(locale: Locale, spec: ToolSpec): ToolSpec {
+  if (locale !== 'sk') return spec;
+  if (spec.tool === 'connect' && spec.relationKind) {
+    const rel = SK_RELATIONS[spec.relationKind];
+    if (rel) {
+      return {
+        ...spec,
+        label: rel.label,
+        shortLabel: rel.label,
+        description: rel.description,
+        hint: `${rel.label.toUpperCase()} · Potiahnite zo zdrojového uzla na cieľový · Esc zrušiť`,
+      };
+    }
+  }
+  const tr = SK_TOOLS[spec.tool];
+  return tr ? { ...spec, ...tr } : spec;
+}
+
+export function getLocalizedDiagramCatalog(locale: Locale): DiagramTypeInfo[] {
+  if (locale !== 'sk') return DIAGRAM_TYPE_CATALOG;
+  return DIAGRAM_TYPE_CATALOG.map((item) => {
+    const tr = SK_DIAGRAM_CATALOG[item.kind];
+    return { ...item, ...tr };
+  });
+}
+
+export function getLocalizedRelationOptions(locale: Locale, kind: DiagramKind): RelationOption[] {
+  const opts = RELATION_OPTIONS[kind];
+  if (locale !== 'sk') return opts;
+  return opts.map((opt) => {
+    const tr = SK_RELATIONS[opt.kind];
+    return tr ? { ...opt, ...tr } : opt;
+  });
+}
+
+export function getLocalizedDockTools(locale: Locale, kind: DiagramKind): ToolSpec[] {
+  return getDockTools(kind).map((t) => localizeTool(locale, t));
+}
+
+export function getLocalizedPaletteSections(locale: Locale, kind: DiagramKind): PaletteSection[] {
+  const sections = getPaletteSections(kind);
+  if (locale !== 'sk') return sections;
+  return sections.map((sec) => ({
+    title: SK_SECTIONS[sec.title] ?? sec.title,
+    items: sec.items.map((item) => localizeTool(locale, item)),
+  }));
+}
+
+export function getLocalizedToolHint(
+  locale: Locale,
+  kind: DiagramKind,
+  tool: ActiveTool,
+  relationKind: RelationKind,
+): string | null {
+  if (locale !== 'sk') return findToolHint(kind, tool, relationKind);
+  if (tool === 'select' || tool === 'pan') return null;
+  if (tool === 'connect') {
+    const rel = SK_RELATIONS[relationKind];
+    const lbl = rel?.label ?? relationKind;
+    return `${lbl.toUpperCase()} · Potiahnite zo zdrojového uzla na cieľový · Esc zrušiť`;
+  }
+  const tr = SK_TOOLS[tool];
+  if (tr) return tr.hint;
+  return findToolHint(kind, tool, relationKind);
+}

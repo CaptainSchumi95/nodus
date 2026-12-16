@@ -1,0 +1,274 @@
+use crate::model::{
+    BpmnEventKind, Element, ElementKind, EpResourceKind, Project, Relation, RelationKind,
+};
+use crate::{NodusError, Result};
+
+/// Validates a semantic relation against UML 2.5, BPMN 2.0, and Eriksson-Penker rules.
+pub fn validate_relation(project: &Project, relation: &Relation) -> Result<()> {
+    let source = project.elements.get(&relation.source_id).ok_or_else(|| {
+        NodusError::Validation(format!("source element {} does not exist", relation.source_id))
+    })?;
+    let target = project.elements.get(&relation.target_id).ok_or_else(|| {
+        NodusError::Validation(format!("target element {} does not exist", relation.target_id))
+    })?;
+
+    let same_node = relation.source_id == relation.target_id;
+
+    match relation.kind {
+        RelationKind::Generalization => {
+            if same_node {
+                return Err(NodusError::Validation(
+                    "Generalization cannot target the same element".into(),
+                ));
+            }
+            if !is_generalizable(source) || !is_generalizable(target) {
+                return Err(NodusError::Validation(format!(
+                    "Generalization invalid between {} and {}",
+                    source.kind.label(),
+                    target.kind.label()
+                )));
+            }
+        }
+        RelationKind::Realization => {
+            if same_node {
+                return Err(NodusError::Validation(
+                    "Realization cannot target the same element".into(),
+                ));
+            }
+            let src_ok = matches!(
+                source.kind,
+                ElementKind::Class { .. } | ElementKind::AbstractClass { .. }
+            );
+            let dst_ok = matches!(target.kind, ElementKind::Interface { .. });
+            if !(src_ok && dst_ok) {
+                return Err(NodusError::Validation(
+                    "Interface Realization requires a Class/AbstractClass source and an Interface target".into(),
+                ));
+            }
+        }
+        RelationKind::Association
+        | RelationKind::DirectedAssociation
+        | RelationKind::Aggregation
+        | RelationKind::Composition => {
+            if matches!(
+                relation.kind,
+                RelationKind::Aggregation | RelationKind::Composition
+            ) && same_node
+            {
+                return Err(NodusError::Validation(
+                    "Aggregation/Composition cannot target the same element".into(),
+                ));
+            }
+            if !is_associable(source) || !is_associable(target) {
+                return Err(NodusError::Validation(format!(
+                    "{} is invalid between {} and {}",
+                    relation.kind.label(),
+                    source.kind.label(),
+                    target.kind.label()
+                )));
+            }
+        }
+        RelationKind::Dependency => {
+            // Dependency is broadly allowed between UML classifiers/packages/actors/use cases.
+            if !is_dependency_endpoint(source) || !is_dependency_endpoint(target) {
+                return Err(NodusError::Validation(format!(
+                    "Dependency is invalid between {} and {}",
+                    source.kind.label(),
+                    target.kind.label()
+                )));
+            }
+        }
+        RelationKind::NoteLink => {
+            if !matches!(source.kind, ElementKind::Note { .. })
+                && !matches!(target.kind, ElementKind::Note { .. })
+            {
+                return Err(NodusError::Validation(
+                    "NoteLink requires at least one Note endpoint".into(),
+                ));
+            }
+        }
+        RelationKind::Include | RelationKind::Extend => {
+            if same_node {
+                return Err(NodusError::Validation(format!(
+                    "{} cannot be self-referential",
+                    relation.kind.label()
+                )));
+            }
+            if !matches!(source.kind, ElementKind::UseCase { .. })
+                || !matches!(target.kind, ElementKind::UseCase { .. })
+            {
+                return Err(NodusError::Validation(format!(
+                    "{} requires both source and target to be UseCase elements",
+                    relation.kind.label()
+                )));
+            }
+        }
+        RelationKind::SyncMessage
+        | RelationKind::AsyncMessage
+        | RelationKind::ReturnMessage
+        | RelationKind::CreateMessage
+        | RelationKind::DestroyMessage => {
+            if !matches!(source.kind, ElementKind::Lifeline { .. })
+                || !matches!(target.kind, ElementKind::Lifeline { .. })
+            {
+                return Err(NodusError::Validation(
+                    "Sequence messages require both source and target to be Lifeline elements"
+                        .into(),
+                ));
+            }
+        }
+        RelationKind::SequenceFlow => {
+            if same_node {
+                return Err(NodusError::Validation(
+                    "BPMN SequenceFlow cannot target the same node".into(),
+                ));
+            }
+            let src_ok = match &source.kind {
+                ElementKind::BpmnTask { .. } | ElementKind::BpmnGateway { .. } => true,
+                ElementKind::BpmnEvent { event_kind, .. } => *event_kind != BpmnEventKind::End,
+                _ => false,
+            };
+            let dst_ok = match &target.kind {
+                ElementKind::BpmnTask { .. } | ElementKind::BpmnGateway { .. } => true,
+                ElementKind::BpmnEvent { event_kind, .. } => {
+                    *event_kind != BpmnEventKind::Start && *event_kind != BpmnEventKind::Boundary
+                }
+                _ => false,
+            };
+            if !src_ok || !dst_ok {
+                return Err(NodusError::Validation(format!(
+                    "BPMN SequenceFlow invalid from {} to {}",
+                    source.kind.label(),
+                    target.kind.label()
+                )));
+            }
+        }
+        RelationKind::MessageFlow => {
+            if same_node {
+                return Err(NodusError::Validation(
+                    "BPMN MessageFlow cannot target the same node".into(),
+                ));
+            }
+            if !is_bpmn_message_endpoint(source) || !is_bpmn_message_endpoint(target) {
+                return Err(NodusError::Validation(
+                    "BPMN MessageFlow must connect BPMN Tasks, Events, or Pools".into(),
+                ));
+            }
+        }
+        RelationKind::DataAssociation => {
+            let src_store = matches!(source.kind, ElementKind::DataStore { .. });
+            let dst_store = matches!(target.kind, ElementKind::DataStore { .. });
+            if src_store == dst_store {
+                return Err(NodusError::Validation(
+                    "BPMN DataAssociation requires exactly one DataStore endpoint".into(),
+                ));
+            }
+            let other = if src_store { target } else { source };
+            if !matches!(
+                other.kind,
+                ElementKind::BpmnTask { .. } | ElementKind::BpmnEvent { .. }
+            ) {
+                return Err(NodusError::Validation(
+                    "BPMN DataAssociation must connect a DataStore with a BPMN Task or Event".into(),
+                ));
+            }
+        }
+        RelationKind::EpInput => {
+            let src_ok = matches!(
+                source.kind,
+                ElementKind::EpResource {
+                    resource_kind: EpResourceKind::Information | EpResourceKind::Physical,
+                    ..
+                }
+            );
+            let dst_ok = matches!(target.kind, ElementKind::EpProcess { .. });
+            if !src_ok || !dst_ok {
+                return Err(NodusError::Validation(
+                    "EP Input requires an Information/Physical resource targeting an EpProcess"
+                        .into(),
+                ));
+            }
+        }
+        RelationKind::EpOutput => {
+            let src_ok = matches!(source.kind, ElementKind::EpProcess { .. });
+            let dst_ok = matches!(
+                target.kind,
+                ElementKind::EpResource {
+                    resource_kind: EpResourceKind::Information | EpResourceKind::Physical,
+                    ..
+                }
+            );
+            if !src_ok || !dst_ok {
+                return Err(NodusError::Validation(
+                    "EP Output requires an EpProcess targeting an Information/Physical resource"
+                        .into(),
+                ));
+            }
+        }
+        RelationKind::EpControl => {
+            let src_ok = matches!(source.kind, ElementKind::EpResource { .. });
+            let dst_ok = matches!(target.kind, ElementKind::EpProcess { .. });
+            if !src_ok || !dst_ok {
+                return Err(NodusError::Validation(
+                    "EP Control requires an EpResource rule targeting an EpProcess".into(),
+                ));
+            }
+        }
+        RelationKind::EpAchieve => {
+            let src_ok = matches!(source.kind, ElementKind::EpGoal { .. });
+            let dst_ok = matches!(target.kind, ElementKind::EpProcess { .. });
+            if !src_ok || !dst_ok {
+                return Err(NodusError::Validation(
+                    "EP Achieve requires an EpGoal targeting an EpProcess".into(),
+                ));
+            }
+        }
+        RelationKind::EpSupply => {
+            let src_ok = matches!(
+                source.kind,
+                ElementKind::EpResource {
+                    resource_kind: EpResourceKind::People | EpResourceKind::System,
+                    ..
+                }
+            );
+            let dst_ok = matches!(target.kind, ElementKind::EpProcess { .. });
+            if !src_ok || !dst_ok {
+                return Err(NodusError::Validation(
+                    "EP Supply requires a People/System EpResource targeting an EpProcess".into(),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn is_generalizable(el: &Element) -> bool {
+    matches!(
+        el.kind,
+        ElementKind::Class { .. }
+            | ElementKind::AbstractClass { .. }
+            | ElementKind::Interface { .. }
+            | ElementKind::Actor
+            | ElementKind::UseCase { .. }
+    )
+}
+
+fn is_associable(el: &Element) -> bool {
+    el.kind.is_classifier() || matches!(el.kind, ElementKind::Actor | ElementKind::UseCase { .. })
+}
+
+fn is_dependency_endpoint(el: &Element) -> bool {
+    is_associable(el) || matches!(el.kind, ElementKind::PackageNode)
+}
+
+fn is_bpmn_message_endpoint(el: &Element) -> bool {
+    matches!(
+        el.kind,
+        ElementKind::BpmnTask { .. }
+            | ElementKind::BpmnEvent { .. }
+            | ElementKind::BpmnGateway { .. }
+            | ElementKind::Pool
+            | ElementKind::Swimlane
+    )
+}

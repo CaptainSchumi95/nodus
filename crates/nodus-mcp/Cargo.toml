@@ -1,0 +1,22 @@
+[package]
+name = "nodus-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nodus-core = { path = "../nodus-core" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+futures-util.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+reqwest.workspace = true

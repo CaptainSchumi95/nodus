@@ -1,0 +1,32 @@
+:root {
+  --bg-canvas: #0b0d12;
+  --bg-panel: rgba(17, 20, 28, 0.88);
+  --bg-panel-solid: #11141c;
+  --bg-card-top: #161b26;
+  --bg-card-bot: #121620;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --border-subtle: #232938;
+  --border-card: #2a3244;
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  --accent-cobalt: #4f8cff;
+  --accent-cobalt-hover: #6198ff;
+  --accent-rgb: 79, 140, 255;
+  --accent-cyan: #38bdf8;
+  --accent-violet: #a78bfa;
+  --accent-emerald: #34d399;
+  --accent-amber: #f59e0b;
+  --accent-coral: #f87171;
+
+  --ui-scale: 1;
+  --row-py: 5px;
+  --panel-pad: 10px;
+  --panel-gap: 10px;
+
+  --font-title: 'Oswald', 'Barlow Condensed', sans-serif;
+  --font-ui: 'Roboto Condensed', sans-serif;
+  --font-mono: 'Iosevka', 'JetBrains Mono', monospace;
+}

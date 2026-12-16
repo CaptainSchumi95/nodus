@@ -1,0 +1,68 @@
+import type {
+  ActiveTool,
+  AiAttribution,
+  CameraState,
+  Diagram,
+  Diagnostic,
+  Point,
+  Project,
+  RelationKind,
+  VisualDiffReport,
+  XRayImpact,
+} from '../types/nodus';
+
+export interface CanvasPreferences {
+  gridStyle: 'dots' | 'lines' | 'cross' | 'none';
+  gridSize: number;
+  snapToGrid: boolean;
+  snapStep: number;
+  zoomSensitivity: number;
+  showAttributionBadges: boolean;
+  reducedMotion: boolean;
+}
+
+export interface CanvasOverlayState {
+  xrayActive: boolean;
+  xrayImpact: XRayImpact | null;
+  diagnostics: Diagnostic[];
+  gitDiff: VisualDiffReport | null;
+  showGhosts: boolean;
+  zenMode: boolean;
+  zenFocusElementIds: string[];
+  laserEnabled: boolean;
+  aiAttributions: Record<string, AiAttribution>;
+  selectedNodeIds: string[];
+  selectedEdgeId: string | null;
+  hoveredNodeId: string | null;
+}
+
+export interface CanvasCallbacks {
+  onSelect: (nodeIds: string[], edgeId: string | null) => void;
+  onMoveNodes: (updates: Array<{ nodeId: string; x: number; y: number; width?: number; height?: number }>) => void;
+  onDoubleClickNode: (nodeId: string, clientX: number, clientY: number) => void;
+  onCreateNodeAt: (tool: ActiveTool, x: number, y: number, targetNodeId?: string | null) => void;
+  onConnectElements: (sourceElementId: string, targetElementId: string, relationKind: RelationKind) => void;
+  onReorderSequenceMessage: (relationId: string, newOrder: number) => void;
+  onDropModelElement: (elementId: string, x: number, y: number) => void;
+  onCameraChange: (camera: CameraState) => void;
+  onHoverNode?: (nodeId: string | null) => void;
+  onContextMenu?: (info: {
+    clientX: number;
+    clientY: number;
+    worldX: number;
+    worldY: number;
+    nodeId: string | null;
+    edgeId: string | null;
+  }) => void;
+}
+
+export interface RenderContextInput {
+  project: Project;
+  diagram: Diagram;
+  overlay: CanvasOverlayState;
+  activeTool: ActiveTool;
+  connectRelationKind: RelationKind;
+  camera: CameraState;
+  marqueeRect: { x: number; y: number; w: number; h: number } | null;
+  connectPreview: { from: Point; to: Point } | null;
+}

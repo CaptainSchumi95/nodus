@@ -1,0 +1,2587 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Code2,
+  FilePlus2,
+  LayoutGrid,
+  LayoutTemplate,
+  Pencil,
+  Trash2,
+} from 'lucide-react';
+import * as bridge from '../api/bridge';
+import nodusLogoLockupUrl from '../assets/nodus-logo-lockup.svg';
+import { NodusCanvasEngine } from '../canvas/renderer';
+import { useI18n } from '../i18n';
+import { getLocalizedDiagramCatalog, getLocalizedDockTools } from '../i18n/palette';
+import { useSettings } from '../settings/context';
+import { APP_STAGE, APP_VERSION, type SettingsTab } from '../settings/types';
+import type {
+  ActiveTool,
+  AppStateSnapshot,
+  CameraState,
+  CopilotConfig,
+  CopilotMessage,
+  Diagram,
+  DiagramKind,
+  Diagnostic,
+  Element,
+  GitCommitInfo,
+  Package,
+  QuickFix,
+  RelationKind,
+  ViewMode,
+  VisualDiffReport,
+  XRayImpact,
+} from '../types/nodus';
+import { AiCopilotDrawer } from './AiCopilotDrawer';
+import { CommandPalette, type PaletteCommand } from './CommandPalette';
+import { ContextMenu, type ContextMenuItem } from './ContextMenu';
+import { ExportModal } from './ExportModal';
+import { FloatingDock } from './FloatingDock';
+import { GitModal } from './GitModal';
+import { Inspector } from './Inspector';
+import { LiveDslPane } from './LiveDslPane';
+import { McpPopover } from './McpPopover';
+import { Minimap } from './Minimap';
+import { NewDiagramModal } from './NewDiagramModal';
+import { NewProjectModal } from './NewProjectModal';
+import { SettingsModal } from './SettingsModal';
+import { ToastStack, type ToastMessage } from './Toast';
+import { TopBar, type RecentWorkspace } from './TopBar';
+import { WorkspaceExplorer } from './WorkspaceExplorer';
+import { XRayQuickFixOverlay } from './XRayQuickFixOverlay';
+import { ZenOverlay } from './ZenOverlay';
+
+const COPILOT_STORAGE_KEY = 'nodus.copilot.config';
+const RECENT_WS_KEY = 'nodus.recent.workspaces';
+
+function loadCopilotConfig(): CopilotConfig {
+  try {
+    const raw = localStorage.getItem(COPILOT_STORAGE_KEY);
+    if (raw) return JSON.parse(raw) as CopilotConfig;
+  } catch {
+    // ignore invalid storage
+  }
+  return { provider: 'gemini', api_key: '', model: 'gemini-2.5-flash', base_url: '' };
+}
+
+function loadRecentWorkspaces(): RecentWorkspace[] {
+  try {
+    const raw = localStorage.getItem(RECENT_WS_KEY);
+    if (raw) return JSON.parse(raw) as RecentWorkspace[];
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function defaultRelationForDiagram(kind: DiagramKind): RelationKind {
+  switch (kind) {
+    case 'class':
+      return 'dependency';
+    case 'use_case':
+      return 'association';
+    case 'sequence':
+      return 'sync_message';
+    case 'bpmn':
+      return 'sequence_flow';
+    case 'eriksson_penker':
+      return 'ep_input';
+  }
+}
+
+export const App: React.FC = () => {
+  const { settings } = useSettings();
+  const { locale, t } = useI18n();
+  const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
+  const [activeDiagramId, setActiveDiagramId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<ViewMode>('diagram');
+  const [dslSplit, setDslSplit] = useState(false);
+  const [dslText, setDslText] = useState('');
+  const [dslError, setDslError] = useState<string | null>(null);
+
+  const [explorerCollapsed, setExplorerCollapsed] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotConfig, setCopilotConfig] = useState<CopilotConfig>(loadCopilotConfig);
+  const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
+  const [copilotBusy, setCopilotBusy] = useState(false);
+
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [altHeld, setAltHeld] = useState(false);
+
+  const [activeTool, setActiveTool] = useState<ActiveTool>('select');
+  const [connectRelationKind, setConnectRelationKind] = useState<RelationKind>('dependency');
+
+  const [xrayImpact, setXrayImpact] = useState<XRayImpact | null>(null);
+  const [gitDiff, setGitDiff] = useState<VisualDiffReport | null>(null);
+  const [gitCommits, setGitCommits] = useState<GitCommitInfo[]>([]);
+  const [gitBranches, setGitBranches] = useState<string[]>([]);
+  const [diffBaseRef, setDiffBaseRef] = useState('HEAD~1');
+  const [diffHeadRef, setDiffHeadRef] = useState('HEAD');
+  const [showGhosts, setShowGhosts] = useState(true);
+
+  const [zenMode, setZenMode] = useState(false);
+  const [zenStepIndex, setZenStepIndex] = useState(0);
+  const [laserEnabled, setLaserEnabled] = useState(() => settings.zenLaserDefault);
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [gitModalOpen, setGitModalOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newDiagramOpen, setNewDiagramOpen] = useState(false);
+  const [newDiagramDefaultKind, setNewDiagramDefaultKind] = useState<DiagramKind>('class');
+  const [recentWorkspaces, setRecentWorkspaces] = useState<RecentWorkspace[]>(loadRecentWorkspaces);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+  } | null>(null);
+
+  const [promptModal, setPromptModal] = useState<{
+    title: string;
+    label: string;
+    initialValue: string;
+    onConfirm: (val: string) => void;
+  } | null>(null);
+  const [promptInputVal, setPromptInputVal] = useState('');
+
+  const [inlineRename, setInlineRename] = useState<{
+    elementId: string;
+    initialName: string;
+    value: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<NodusCanvasEngine | null>(null);
+  const cameraMapRef = useRef<Map<string, CameraState>>(new Map());
+  const [cameraVersion, setCameraVersion] = useState(0);
+
+  const dslTimerRef = useRef<number | null>(null);
+  const dslDirtyRef = useRef(false);
+  const startupHandledRef = useRef(false);
+
+  const openSettings = useCallback((tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  const confirmOrRun = useCallback(
+    (title: string, message: string, action: () => void) => {
+      if (!settings.confirmBeforeDelete) {
+        action();
+        return;
+      }
+      setConfirmModal({ title, message, onConfirm: action });
+    },
+    [settings.confirmBeforeDelete],
+  );
+
+  const notify = useCallback((text: string, kind: 'info' | 'success' | 'error' = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, text, kind }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const recordRecentWorkspace = useCallback((snap: AppStateSnapshot) => {
+    if (!snap.workspace_dir) return;
+    setRecentWorkspaces((prev) => {
+      const next = [
+        { name: snap.project.name, path: snap.workspace_dir! },
+        ...prev.filter((w) => w.path !== snap.workspace_dir),
+      ].slice(0, 6);
+      try {
+        localStorage.setItem(RECENT_WS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const openTextPrompt = useCallback(
+    (title: string, label: string, initialValue: string, onConfirm: (val: string) => void) => {
+      setPromptInputVal(initialValue);
+      setPromptModal({ title, label, initialValue, onConfirm });
+    },
+    [],
+  );
+
+  const diagrams = useMemo(() => {
+    if (!snapshot) return [];
+    const order = ['ORDER_SYSTEM', 'FULFILLMENT_BPMN', 'ERIKSSON_PENKER', 'CHECKOUT_SEQ', 'USE_CASES'];
+    return Object.values(snapshot.project.diagrams).sort((a, b) => {
+      const ia = order.indexOf(a.name);
+      const ib = order.indexOf(b.name);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [snapshot]);
+
+  const activeDiagram: Diagram | null = useMemo(() => {
+    if (!snapshot) return null;
+    if (activeDiagramId && snapshot.project.diagrams[activeDiagramId]) {
+      return snapshot.project.diagrams[activeDiagramId] ?? null;
+    }
+    if (snapshot.project.default_diagram_id && snapshot.project.diagrams[snapshot.project.default_diagram_id]) {
+      return snapshot.project.diagrams[snapshot.project.default_diagram_id] ?? null;
+    }
+    return diagrams[0] ?? null;
+  }, [snapshot, activeDiagramId, diagrams]);
+
+  const activeCamera: CameraState = useMemo(() => {
+    void cameraVersion;
+    if (!activeDiagram) return { pan_x: 0, pan_y: 0, zoom: 1 };
+    const cached = cameraMapRef.current.get(activeDiagram.id);
+    if (cached) return cached;
+    cameraMapRef.current.set(activeDiagram.id, activeDiagram.camera);
+    return activeDiagram.camera;
+  }, [activeDiagram, cameraVersion]);
+
+  const refreshState = useCallback(async () => {
+    try {
+      const next = await bridge.getAppState();
+      setSnapshot(next);
+      setConnectError(null);
+      recordRecentWorkspace(next);
+      for (const d of Object.values(next.project.diagrams)) {
+        if (!cameraMapRef.current.has(d.id)) {
+          cameraMapRef.current.set(d.id, d.camera);
+        }
+      }
+      setActiveDiagramId((prev) => {
+        if (prev && next.project.diagrams[prev]) return prev;
+        return next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null;
+      });
+      setSelectedNodeIds((prev) => {
+        const diagId =
+          activeDiagramId && next.project.diagrams[activeDiagramId]
+            ? activeDiagramId
+            : next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0];
+        const diag = diagId ? next.project.diagrams[diagId] : undefined;
+        if (!diag) return [];
+        const valid = new Set(diag.nodes.map((n) => n.id));
+        return prev.filter((id) => valid.has(id));
+      });
+      const diags = await bridge.runLinter().catch(() => [] as Diagnostic[]);
+      setDiagnostics(diags);
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : String(err));
+    }
+  }, [activeDiagramId, recordRecentWorkspace]);
+
+  useEffect(() => {
+    void refreshState();
+    let unsub: (() => void) | null = null;
+    bridge
+      .subscribeEvents(
+        () => {
+          void refreshState();
+        },
+        () => {
+          void refreshState();
+        },
+      )
+      .then((fn) => {
+        unsub = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unsub?.();
+    };
+  }, [refreshState]);
+
+  const loadDslForDiagram = useCallback(async (diagramId: string) => {
+    try {
+      const text = await bridge.getDiagramDsl(diagramId);
+      setDslText(text);
+      setDslError(null);
+    } catch {
+      setDslText('');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (dslSplit && activeDiagram && (activeDiagram.kind === 'sequence' || activeDiagram.kind === 'class')) {
+      if (!dslDirtyRef.current) {
+        void loadDslForDiagram(activeDiagram.id);
+      }
+    }
+  }, [dslSplit, activeDiagram, snapshot, loadDslForDiagram]);
+
+  const xrayElementId = useMemo(() => {
+    if (!snapshot || !activeDiagram) return null;
+    if (viewMode !== 'xray' && !altHeld) return null;
+    if (altHeld && hoveredNodeId) {
+      const hn = activeDiagram.nodes.find((n) => n.id === hoveredNodeId);
+      if (hn) return hn.element_id;
+    }
+    if (selectedNodeIds[0]) {
+      const sn = activeDiagram.nodes.find((n) => n.id === selectedNodeIds[0]);
+      if (sn) return sn.element_id;
+    }
+    const orderSvc = Object.values(snapshot.project.elements).find(
+      (e) => e.name === 'OrderService' && activeDiagram.nodes.some((n) => n.element_id === e.id),
+    );
+    return orderSvc?.id ?? activeDiagram.nodes[0]?.element_id ?? null;
+  }, [snapshot, activeDiagram, viewMode, altHeld, hoveredNodeId, selectedNodeIds]);
+
+  useEffect(() => {
+    if (!xrayElementId) {
+      setXrayImpact(null);
+      return;
+    }
+    bridge
+      .getXrayImpact(xrayElementId)
+      .then(setXrayImpact)
+      .catch(() => setXrayImpact(null));
+  }, [xrayElementId, snapshot]);
+
+  const refreshGitDiff = useCallback(
+    async (base: string, head: string, diagId: string) => {
+      try {
+        const [commits, branches, diff] = await Promise.all([
+          bridge.gitLog(15),
+          bridge.gitBranches(),
+          bridge.gitVisualDiff(base, head, diagId),
+        ]);
+        setGitCommits(commits);
+        setGitBranches(branches);
+        setGitDiff(diff);
+      } catch (err) {
+        notify(`Git diff unavailable: ${err}`, 'error');
+      }
+    },
+    [notify],
+  );
+
+  useEffect(() => {
+    if (viewMode === 'git_diff' && activeDiagram) {
+      void refreshGitDiff(diffBaseRef, diffHeadRef, activeDiagram.id);
+    } else if (viewMode !== 'git_diff') {
+      setGitDiff(null);
+    }
+  }, [viewMode, activeDiagram, diffBaseRef, diffHeadRef, refreshGitDiff]);
+
+  useEffect(() => {
+    if (gitModalOpen) {
+      bridge.gitBranches().then(setGitBranches).catch(() => {});
+    }
+  }, [gitModalOpen]);
+
+  useEffect(() => {
+    if (!snapshot || startupHandledRef.current) return;
+    startupHandledRef.current = true;
+    if (settings.startupBehavior === 'new_project_modal') {
+      setNewProjectOpen(true);
+    } else if (settings.startupBehavior === 'last_project') {
+      const recent = loadRecentWorkspaces()[0];
+      if (recent && recent.path && recent.path !== snapshot.workspace_dir) {
+        bridge
+          .openWorkspace(recent.path)
+          .then((next) => {
+            setSnapshot(next);
+            setActiveDiagramId(
+              next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null,
+            );
+          })
+          .catch(() => {});
+      }
+    }
+  }, [snapshot, settings.startupBehavior]);
+
+  const execCmd = useCallback(
+    async (cmd: Record<string, unknown>) => {
+      try {
+        await bridge.executeCommand(cmd, 'human');
+        await refreshState();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [refreshState, notify],
+  );
+
+  const openInlineRenameAtWorld = useCallback(
+    (elementId: string, name: string, wx: number, wy: number) => {
+      const screen = engineRef.current?.worldToScreen(wx, wy) ?? {
+        x: window.innerWidth * 0.5,
+        y: window.innerHeight * 0.45,
+      };
+      setInlineRename({
+        elementId,
+        initialName: name,
+        value: name,
+        x: screen.x,
+        y: screen.y,
+      });
+    },
+    [],
+  );
+
+  const handleCreateNodeAt = useCallback(
+    async (tool: ActiveTool, x: number, y: number, targetNodeId?: string | null) => {
+      if (!snapshot || !activeDiagram) return;
+
+      // Feature tools targeting an existing node (Attribute, Operation, Enum Literal)
+      if (tool === 'add_attribute' || tool === 'add_operation' || tool === 'add_literal') {
+        const hitNodeId = targetNodeId ?? (selectedNodeIds.length === 1 ? selectedNodeIds[0] : null);
+        const node = hitNodeId ? activeDiagram.nodes.find((n) => n.id === hitNodeId) : null;
+        const el = node ? snapshot.project.elements[node.element_id] : null;
+        if (!node || !el) {
+          notify(t('app.notify.clickClassForMember'), 'info');
+          return;
+        }
+        if (tool === 'add_literal') {
+          if (el.kind.type !== 'enum') {
+            notify(t('app.notify.enumOnly'), 'info');
+            return;
+          }
+          const idx = el.kind.data.literals.length + 1;
+          await execCmd({
+            kind: 'set_enum_literals',
+            element_id: el.id,
+            literals: [...el.kind.data.literals, `LITERAL_${idx}`],
+          });
+          setSelectedNodeIds([node.id]);
+          setActiveTool('select');
+          return;
+        }
+        if (
+          el.kind.type !== 'class' &&
+          el.kind.type !== 'abstract_class' &&
+          el.kind.type !== 'interface'
+        ) {
+          notify(t('app.notify.classOnly'), 'info');
+          return;
+        }
+        const sig =
+          tool === 'add_attribute'
+            ? `+ field${el.kind.data.attributes.length + 1}: String`
+            : `+ operation${el.kind.data.operations.length + 1}(): void`;
+        await execCmd({
+          kind: tool === 'add_attribute' ? 'add_attribute_signature' : 'add_operation_signature',
+          element_id: el.id,
+          signature: sig,
+        });
+        setSelectedNodeIds([node.id]);
+        setInspectorCollapsed(false);
+        setActiveTool('select');
+        return;
+      }
+
+      // BPMN Pool with 2 initial Swimlanes
+      if (tool === 'create_bpmn_pool') {
+        const poolElId = crypto.randomUUID();
+        const l1ElId = crypto.randomUUID();
+        const l2ElId = crypto.randomUUID();
+        const px = Math.max(40, x - 380);
+        const py = Math.max(40, y - 160);
+        try {
+          await bridge.executeBatch('Create BPMN Pool', [
+            {
+              kind: 'create_element',
+              id: poolElId,
+              package_id: null,
+              name: 'Process Pool',
+              element_kind: { type: 'pool' },
+              stereotype: null,
+              documentation: null,
+            },
+            {
+              kind: 'add_node_to_diagram',
+              diagram_id: activeDiagram.id,
+              element_id: poolElId,
+              x: px,
+              y: py,
+              width: 820,
+              height: 320,
+              parent_node_id: null,
+            },
+            {
+              kind: 'create_element',
+              id: l1ElId,
+              package_id: null,
+              name: 'LANE 1',
+              element_kind: { type: 'swimlane' },
+              stereotype: null,
+              documentation: null,
+            },
+            {
+              kind: 'add_node_to_diagram',
+              diagram_id: activeDiagram.id,
+              element_id: l1ElId,
+              x: px,
+              y: py,
+              width: 820,
+              height: 160,
+              parent_node_id: null,
+            },
+            {
+              kind: 'create_element',
+              id: l2ElId,
+              package_id: null,
+              name: 'LANE 2',
+              element_kind: { type: 'swimlane' },
+              stereotype: null,
+              documentation: null,
+            },
+            {
+              kind: 'add_node_to_diagram',
+              diagram_id: activeDiagram.id,
+              element_id: l2ElId,
+              x: px,
+              y: py + 160,
+              width: 820,
+              height: 160,
+              parent_node_id: null,
+            },
+          ]);
+          setActiveTool('select');
+          await refreshState();
+        } catch (err) {
+          notify(err instanceof Error ? err.message : String(err), 'error');
+        }
+        return;
+      }
+
+      // BPMN Error Boundary Event snapped onto a Task
+      if (tool === 'create_bpmn_boundary_error') {
+        const hitNode = targetNodeId ? activeDiagram.nodes.find((n) => n.id === targetNodeId) : null;
+        const hitEl = hitNode ? snapshot.project.elements[hitNode.element_id] : null;
+        const attachedToId = hitEl?.kind.type === 'bpmn_task' ? hitEl.id : null;
+        const bx = hitNode && attachedToId ? hitNode.x + hitNode.width * 0.72 - 17 : x;
+        const by = hitNode && attachedToId ? hitNode.y + hitNode.height - 17 : y;
+        const elId = crypto.randomUUID();
+        try {
+          await bridge.executeBatch('Create Error Boundary Event', [
+            {
+              kind: 'create_element',
+              id: elId,
+              package_id: null,
+              name: 'ERR_BOUNDARY',
+              element_kind: {
+                type: 'bpmn_event',
+                data: {
+                  event_kind: 'boundary',
+                  trigger: 'error',
+                  attached_to_id: attachedToId,
+                  cancel_activity: true,
+                },
+              },
+              stereotype: null,
+              documentation: null,
+            },
+            {
+              kind: 'add_node_to_diagram',
+              diagram_id: activeDiagram.id,
+              element_id: elId,
+              x: bx,
+              y: by,
+              width: 34,
+              height: 34,
+              parent_node_id: null,
+            },
+          ]);
+          setActiveTool('select');
+          await refreshState();
+        } catch (err) {
+          notify(err instanceof Error ? err.message : String(err), 'error');
+        }
+        return;
+      }
+
+      const count = Object.keys(snapshot.project.elements).length + 1;
+
+      const buildSpec = (): {
+        name: string;
+        element_kind: Record<string, unknown>;
+        stereotype?: string;
+        w?: number;
+        h?: number;
+      } | null => {
+        switch (tool) {
+          case 'create_class':
+            return {
+              name: `Class${count}`,
+              element_kind: { type: 'class', data: { is_active: false, attributes: [], operations: [] } },
+            };
+          case 'create_abstract_class':
+            return {
+              name: `AbstractClass${count}`,
+              stereotype: 'abstract',
+              element_kind: { type: 'abstract_class', data: { attributes: [], operations: [] } },
+            };
+          case 'create_interface':
+            return {
+              name: `IContract${count}`,
+              stereotype: 'interface',
+              element_kind: { type: 'interface', data: { attributes: [], operations: [] } },
+            };
+          case 'create_enum':
+            return {
+              name: `Enum${count}`,
+              stereotype: 'enum',
+              element_kind: { type: 'enum', data: { literals: ['VALUE_A', 'VALUE_B'] } },
+            };
+          case 'create_package_node':
+            return {
+              name: `package_${count}`,
+              element_kind: { type: 'package_node' },
+            };
+          case 'create_note':
+            return {
+              name: `Note ${count}`,
+              element_kind: { type: 'note', data: { body: 'Document your architectural notes here.' } },
+            };
+          case 'create_actor':
+            return { name: `Actor${count}`, element_kind: { type: 'actor' } };
+          case 'create_use_case':
+            return {
+              name: `Use Case ${count}`,
+              element_kind: { type: 'use_case', data: { extension_points: [] } },
+            };
+          case 'create_boundary':
+            return { name: 'System Boundary', element_kind: { type: 'system_boundary' } };
+          case 'create_lifeline_actor':
+            return {
+              name: `Actor${count}`,
+              element_kind: { type: 'lifeline', data: { role: 'actor', represents_element_id: null } },
+            };
+          case 'create_lifeline':
+            return {
+              name: `Service${count}`,
+              element_kind: { type: 'lifeline', data: { role: 'service', represents_element_id: null } },
+            };
+          case 'create_lifeline_db':
+            return {
+              name: `Database${count}`,
+              element_kind: { type: 'lifeline', data: { role: 'database', represents_element_id: null } },
+            };
+          case 'create_fragment_alt':
+            return {
+              name: 'ALT',
+              element_kind: {
+                type: 'combined_fragment',
+                data: { operator: 'alt', operands: [{ guard: 'ok' }, { guard: 'else' }] },
+              },
+            };
+          case 'create_fragment_opt':
+            return {
+              name: 'OPT',
+              element_kind: {
+                type: 'combined_fragment',
+                data: { operator: 'opt', operands: [{ guard: 'condition' }] },
+              },
+            };
+          case 'create_fragment_loop':
+            return {
+              name: 'LOOP',
+              element_kind: {
+                type: 'combined_fragment',
+                data: { operator: 'loop', operands: [{ guard: 'each item' }] },
+              },
+            };
+          case 'create_bpmn_start':
+            return {
+              name: 'Start',
+              element_kind: {
+                type: 'bpmn_event',
+                data: { event_kind: 'start', trigger: 'none', attached_to_id: null, cancel_activity: true },
+              },
+            };
+          case 'create_bpmn_intermediate':
+            return {
+              name: 'Message',
+              element_kind: {
+                type: 'bpmn_event',
+                data: {
+                  event_kind: 'intermediate_catch',
+                  trigger: 'message',
+                  attached_to_id: null,
+                  cancel_activity: true,
+                },
+              },
+            };
+          case 'create_bpmn_task':
+            return {
+              name: `Service Task ${count}`,
+              element_kind: { type: 'bpmn_task', data: { task_kind: 'service', implementation: null } },
+            };
+          case 'create_bpmn_task_user':
+            return {
+              name: `User Task ${count}`,
+              element_kind: { type: 'bpmn_task', data: { task_kind: 'user', implementation: null } },
+            };
+          case 'create_bpmn_task_send':
+            return {
+              name: `Send Task ${count}`,
+              element_kind: { type: 'bpmn_task', data: { task_kind: 'send', implementation: null } },
+            };
+          case 'create_bpmn_task_script':
+            return {
+              name: `Script Task ${count}`,
+              element_kind: { type: 'bpmn_task', data: { task_kind: 'script', implementation: null } },
+            };
+          case 'create_bpmn_gateway_xor':
+            return {
+              name: 'Exclusive',
+              element_kind: { type: 'bpmn_gateway', data: { gateway_kind: 'exclusive' } },
+            };
+          case 'create_bpmn_gateway_and':
+            return {
+              name: 'Parallel',
+              element_kind: { type: 'bpmn_gateway', data: { gateway_kind: 'parallel' } },
+            };
+          case 'create_bpmn_gateway_or':
+            return {
+              name: 'Inclusive',
+              element_kind: { type: 'bpmn_gateway', data: { gateway_kind: 'inclusive' } },
+            };
+          case 'create_bpmn_end':
+            return {
+              name: 'End',
+              element_kind: {
+                type: 'bpmn_event',
+                data: { event_kind: 'end', trigger: 'none', attached_to_id: null, cancel_activity: true },
+              },
+            };
+          case 'create_bpmn_lane':
+            return { name: `LANE ${count}`, element_kind: { type: 'swimlane' }, w: 820, h: 160 };
+          case 'create_bpmn_datastore':
+            return { name: `DataStore${count}`, element_kind: { type: 'data_store', data: { capacity: null } } };
+          case 'create_ep_process':
+            return {
+              name: `Process ${count}`,
+              stereotype: 'process',
+              element_kind: { type: 'ep_process', data: { owner: null } },
+            };
+          case 'create_ep_goal':
+            return {
+              name: `Goal ${count}`,
+              stereotype: 'goal',
+              element_kind: { type: 'ep_goal', data: { metric: null } },
+            };
+          case 'create_ep_info':
+            return {
+              name: `Information ${count}`,
+              stereotype: 'information',
+              element_kind: { type: 'ep_resource', data: { resource_kind: 'information', is_rule: false } },
+            };
+          case 'create_ep_physical':
+            return {
+              name: `Physical ${count}`,
+              stereotype: 'physical',
+              element_kind: { type: 'ep_resource', data: { resource_kind: 'physical', is_rule: false } },
+            };
+          case 'create_ep_rule':
+            return {
+              name: `Business Rule ${count}`,
+              stereotype: 'information',
+              element_kind: { type: 'ep_resource', data: { resource_kind: 'information', is_rule: true } },
+            };
+          case 'create_ep_people':
+            return {
+              name: `Team ${count}`,
+              stereotype: 'people',
+              element_kind: { type: 'ep_resource', data: { resource_kind: 'people', is_rule: false } },
+            };
+          case 'create_ep_system':
+            return {
+              name: `IT System ${count}`,
+              stereotype: 'system',
+              element_kind: { type: 'ep_resource', data: { resource_kind: 'system', is_rule: false } },
+            };
+          default:
+            return null;
+        }
+      };
+
+      const spec = buildSpec();
+      if (!spec) return;
+      try {
+        const elId = crypto.randomUUID();
+        const out = await bridge.executeBatch(`Create ${spec.name}`, [
+          {
+            kind: 'create_element',
+            id: elId,
+            package_id: null,
+            name: spec.name,
+            element_kind: spec.element_kind,
+            stereotype: spec.stereotype ?? null,
+            documentation: null,
+          },
+          {
+            kind: 'add_node_to_diagram',
+            diagram_id: activeDiagram.id,
+            element_id: elId,
+            x,
+            y,
+            width: spec.w ?? null,
+            height: spec.h ?? null,
+            parent_node_id: null,
+          },
+        ]);
+        setActiveTool('select');
+        const createdNodeId = out.created_ids[1] ?? out.created_ids[0];
+        if (createdNodeId) setSelectedNodeIds([createdNodeId]);
+        await refreshState();
+        if (settings.autoRenameOnCreate) {
+          openInlineRenameAtWorld(elId, spec.name, x + 80, y + 18);
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [
+      snapshot,
+      activeDiagram,
+      selectedNodeIds,
+      execCmd,
+      refreshState,
+      notify,
+      openInlineRenameAtWorld,
+      settings.autoRenameOnCreate,
+      t,
+    ],
+  );
+
+  const canvasPrefs = useMemo(
+    () => ({
+      gridStyle: settings.gridStyle,
+      gridSize: settings.gridSize,
+      snapToGrid: settings.snapToGrid,
+      snapStep: settings.snapStep,
+      zoomSensitivity: settings.zoomSensitivity,
+      showAttributionBadges: settings.showAttributionBadges,
+      reducedMotion: settings.reducedMotion,
+    }),
+    [
+      settings.gridStyle,
+      settings.gridSize,
+      settings.snapToGrid,
+      settings.snapStep,
+      settings.zoomSensitivity,
+      settings.showAttributionBadges,
+      settings.reducedMotion,
+    ],
+  );
+
+  const canvasPrefsRef = useRef(canvasPrefs);
+  canvasPrefsRef.current = canvasPrefs;
+  const defaultEdgeRoutingRef = useRef(settings.defaultEdgeRouting);
+  defaultEdgeRoutingRef.current = settings.defaultEdgeRouting;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const confirmOrRunRef = useRef(confirmOrRun);
+  confirmOrRunRef.current = confirmOrRun;
+
+  // Canvas Engine setup
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const engine = new NodusCanvasEngine(canvas, {
+      onSelect: (nodeIds, edgeId) => {
+        setSelectedNodeIds(nodeIds);
+        setSelectedEdgeId(edgeId);
+      },
+      onMoveNodes: async (updates) => {
+        if (!activeDiagram) return;
+        const cmds = updates.map((u) => ({
+          kind: 'move_resize_node',
+          diagram_id: activeDiagram.id,
+          node_id: u.nodeId,
+          x: u.x,
+          y: u.y,
+          width: u.width ?? null,
+          height: u.height ?? null,
+          pinned: true,
+        }));
+        await bridge.executeBatch('Move diagram nodes', cmds);
+        await refreshState();
+      },
+      onDoubleClickNode: (nodeId, clientX, clientY) => {
+        if (!activeDiagram || !snapshot) return;
+        const node = activeDiagram.nodes.find((n) => n.id === nodeId);
+        const el = node ? snapshot.project.elements[node.element_id] : undefined;
+        if (el) {
+          setInlineRename({
+            elementId: el.id,
+            initialName: el.name,
+            value: el.name,
+            x: clientX,
+            y: clientY,
+          });
+        }
+      },
+      onCreateNodeAt: (tool, x, y, targetNodeId) => {
+        void handleCreateNodeAt(tool, x, y, targetNodeId);
+      },
+      onConnectElements: async (srcElId, dstElId, relKind) => {
+        if (!activeDiagram) return;
+        try {
+          const relId = crypto.randomUUID();
+          await bridge.executeCommand({
+            kind: 'create_relation',
+            id: relId,
+            diagram_id: activeDiagram.id,
+            relation_kind: relKind,
+            source_id: srcElId,
+            target_id: dstElId,
+            label: null,
+            stereotype: null,
+            source_multiplicity: null,
+            target_multiplicity: null,
+            guard: null,
+            order: null,
+            fragment_id: null,
+            operand_index: null,
+          });
+          if (defaultEdgeRoutingRef.current === 'straight' && activeDiagram.kind !== 'sequence') {
+            const after = await bridge.getAppState();
+            const createdEdge = after.project.diagrams[activeDiagram.id]?.edges.find(
+              (ed) => ed.relation_id === relId,
+            );
+            if (createdEdge) {
+              await bridge.executeCommand({
+                kind: 'update_diagram_edge',
+                diagram_id: activeDiagram.id,
+                edge_id: createdEdge.id,
+                routing: 'straight',
+                source_port: null,
+                target_port: null,
+                waypoints: null,
+                y_position: null,
+              });
+            }
+          }
+          setActiveTool('select');
+          await refreshState();
+        } catch (err) {
+          notify(err instanceof Error ? err.message : String(err), 'error');
+        }
+      },
+      onReorderSequenceMessage: async (relationId, newOrder) => {
+        if (!activeDiagram) return;
+        await execCmd({
+          kind: 'reorder_sequence_message',
+          diagram_id: activeDiagram.id,
+          relation_id: relationId,
+          new_order: newOrder,
+        });
+      },
+      onDropModelElement: async (elementId, x, y) => {
+        if (!activeDiagram) return;
+        await execCmd({
+          kind: 'add_node_to_diagram',
+          diagram_id: activeDiagram.id,
+          element_id: elementId,
+          x,
+          y,
+          width: null,
+          height: null,
+          parent_node_id: null,
+        });
+      },
+      onCameraChange: (cam) => {
+        if (activeDiagram) {
+          cameraMapRef.current.set(activeDiagram.id, cam);
+          setCameraVersion((v) => v + 1);
+        }
+      },
+      onHoverNode: (hid) => setHoveredNodeId(hid),
+      onContextMenu: ({ clientX, clientY, worldX, worldY, nodeId, edgeId }) => {
+        if (!activeDiagram || !snapshot) return;
+        if (edgeId) {
+          const edge = activeDiagram.edges.find((e) => e.id === edgeId);
+          const rel = edge ? snapshot.project.relations[edge.relation_id] : null;
+          if (!edge || !rel) return;
+          setSelectedNodeIds([]);
+          setSelectedEdgeId(edge.id);
+          setContextMenu({
+            x: clientX,
+            y: clientY,
+            items: [
+              {
+                id: 'edge:routing',
+                label: tRef.current('app.ctx.switchRouting', {
+                  mode:
+                    edge.routing === 'orthogonal'
+                      ? tRef.current('inspector.straight')
+                      : tRef.current('inspector.orthogonal'),
+                }),
+                onClick: () =>
+                  void execCmd({
+                    kind: 'update_diagram_edge',
+                    diagram_id: activeDiagram.id,
+                    edge_id: edge.id,
+                    routing: edge.routing === 'orthogonal' ? 'straight' : 'orthogonal',
+                    source_port: null,
+                    target_port: null,
+                    waypoints: null,
+                    y_position: null,
+                  }),
+              },
+              {
+                id: 'edge:label',
+                label: tRef.current('inspector.label'),
+                onClick: () =>
+                  openTextPrompt(
+                    tRef.current('inspector.label'),
+                    tRef.current('inspector.label'),
+                    rel.label ?? '',
+                    (val) =>
+                      void execCmd({
+                        kind: 'update_relation',
+                        relation_id: rel.id,
+                        label: val,
+                      }),
+                  ),
+              },
+              { id: 'sep1', separator: true },
+              {
+                id: 'edge:del',
+                label: tRef.current('app.ctx.deleteRelation'),
+                danger: true,
+                icon: <Trash2 size={12} />,
+                onClick: () =>
+                  confirmOrRunRef.current(
+                    tRef.current('app.confirmDeleteTitle'),
+                    tRef.current('app.confirmDeleteRelation'),
+                    () => void execCmd({ kind: 'delete_relation', relation_id: rel.id }),
+                  ),
+              },
+            ],
+          });
+          return;
+        }
+
+        if (nodeId) {
+          const node = activeDiagram.nodes.find((n) => n.id === nodeId);
+          const el = node ? snapshot.project.elements[node.element_id] : null;
+          if (!node || !el) return;
+          setSelectedNodeIds([node.id]);
+          setSelectedEdgeId(null);
+          const items: ContextMenuItem[] = [
+            {
+              id: 'node:rename',
+              label: tRef.current('app.ctx.renameElement'),
+              shortcut: 'DBLCLK',
+              icon: <Pencil size={12} />,
+              onClick: () =>
+                setInlineRename({
+                  elementId: el.id,
+                  initialName: el.name,
+                  value: el.name,
+                  x: clientX,
+                  y: clientY,
+                }),
+            },
+          ];
+          if (el.kind.type === 'class' || el.kind.type === 'abstract_class' || el.kind.type === 'interface') {
+            items.push(
+              {
+                id: 'node:attr',
+                label: tRef.current('app.ctx.addAttribute'),
+                onClick: () => void handleCreateNodeAt('add_attribute', worldX, worldY, node.id),
+              },
+              {
+                id: 'node:op',
+                label: tRef.current('app.ctx.addOperation'),
+                onClick: () => void handleCreateNodeAt('add_operation', worldX, worldY, node.id),
+              },
+            );
+          }
+          items.push(
+            {
+              id: 'node:connect',
+              label: `${tRef.current('dock.links')}...`,
+              onClick: () => setActiveTool('connect'),
+            },
+            {
+              id: 'node:pin',
+              label: node.pinned
+                ? tRef.current('app.ctx.unpinPosition')
+                : tRef.current('app.ctx.pinPosition'),
+              onClick: () =>
+                void execCmd({
+                  kind: 'set_node_pinned',
+                  diagram_id: activeDiagram.id,
+                  node_id: node.id,
+                  pinned: !node.pinned,
+                }),
+            },
+            { id: 'sep1', separator: true },
+            {
+              id: 'node:hide',
+              label: tRef.current('app.ctx.removeFromDiagram'),
+              onClick: () =>
+                void execCmd({
+                  kind: 'remove_node_from_diagram',
+                  diagram_id: activeDiagram.id,
+                  node_id: node.id,
+                }),
+            },
+            {
+              id: 'node:del',
+              label: tRef.current('app.ctx.deleteFromModel'),
+              danger: true,
+              icon: <Trash2 size={12} />,
+              onClick: () =>
+                confirmOrRunRef.current(
+                  tRef.current('app.confirmDeleteTitle'),
+                  tRef.current('app.confirmDeleteElement', { name: el.name }),
+                  () => void execCmd({ kind: 'delete_element', element_id: el.id }),
+                ),
+            },
+          );
+          setContextMenu({ x: clientX, y: clientY, items });
+          return;
+        }
+
+        // Empty canvas context menu
+        const quickTools = getLocalizedDockTools(localeRef.current, activeDiagram.kind).slice(0, 4);
+        const bgItems: ContextMenuItem[] = [
+          ...quickTools.map((qt) => ({
+            id: `bg:${qt.tool}`,
+            label: `+ ${qt.label}`,
+            onClick: () => void handleCreateNodeAt(qt.tool, worldX, worldY),
+          })),
+          { id: 'sep1', separator: true },
+          {
+            id: 'bg:layout',
+            label: tRef.current('app.ctx.autoLayoutDiagram'),
+            icon: <LayoutGrid size={12} />,
+            onClick: () =>
+              void execCmd({
+                kind: 'auto_layout',
+                diagram_id: activeDiagram.id,
+                keep_pinned: true,
+              }),
+          },
+          {
+            id: 'bg:fit',
+            label: tRef.current('app.ctx.fitToScreen'),
+            shortcut: '0',
+            onClick: () => engineRef.current?.fitToView(),
+          },
+        ];
+        setContextMenu({ x: clientX, y: clientY, items: bgItems });
+      },
+    });
+    engine.setPreferences(canvasPrefsRef.current);
+    engineRef.current = engine;
+    return () => {
+      engine.destroy();
+      engineRef.current = null;
+    };
+  }, [activeDiagram, snapshot, refreshState, execCmd, handleCreateNodeAt, notify, openTextPrompt]);
+
+  useEffect(() => {
+    engineRef.current?.setPreferences(canvasPrefs);
+  }, [
+    canvasPrefs,
+    settings.canvasTextScale,
+    settings.accent,
+    settings.uiFont,
+    activeDiagram,
+    snapshot,
+  ]);
+
+  useEffect(() => {
+    if (!engineRef.current || !snapshot || !activeDiagram) return;
+    const step = activeDiagram.walkthrough[zenStepIndex] ?? null;
+    engineRef.current.setData(
+      snapshot.project,
+      activeDiagram,
+      {
+        xrayActive: viewMode === 'xray' || (altHeld && Boolean(xrayImpact)),
+        xrayImpact,
+        diagnostics,
+        gitDiff: viewMode === 'git_diff' ? gitDiff : null,
+        showGhosts,
+        zenMode,
+        zenFocusElementIds: step?.focus_element_ids ?? [],
+        laserEnabled,
+        aiAttributions: snapshot.ai_attributions,
+        selectedNodeIds,
+        selectedEdgeId,
+        hoveredNodeId,
+      },
+      activeTool,
+      connectRelationKind,
+      activeCamera,
+    );
+  }, [
+    snapshot,
+    activeDiagram,
+    viewMode,
+    altHeld,
+    xrayImpact,
+    diagnostics,
+    gitDiff,
+    showGhosts,
+    zenMode,
+    zenStepIndex,
+    laserEnabled,
+    selectedNodeIds,
+    selectedEdgeId,
+    hoveredNodeId,
+    activeTool,
+    connectRelationKind,
+    activeCamera,
+  ]);
+
+  const applyDslSource = useCallback(
+    async (diagId: string, text: string) => {
+      try {
+        await bridge.applyDiagramDsl(diagId, text);
+        setDslError(null);
+        dslDirtyRef.current = false;
+        await refreshState();
+      } catch (err) {
+        setDslError(err instanceof Error ? err.message : String(err));
+        dslDirtyRef.current = false;
+      }
+    },
+    [refreshState],
+  );
+
+  const handleChangeDsl = useCallback(
+    (nextText: string) => {
+      setDslText(nextText);
+      dslDirtyRef.current = true;
+      if (dslTimerRef.current !== null) window.clearTimeout(dslTimerRef.current);
+      if (!activeDiagram || !settings.dslAutoSync) return;
+      const diagId = activeDiagram.id;
+      dslTimerRef.current = window.setTimeout(() => {
+        void applyDslSource(diagId, nextText);
+      }, settings.dslSyncDelayMs);
+    },
+    [activeDiagram, settings.dslAutoSync, settings.dslSyncDelayMs, applyDslSource],
+  );
+
+  const handleSelectDiagram = useCallback(
+    (id: string) => {
+      setActiveDiagramId(id);
+      setSelectedNodeIds([]);
+      setSelectedEdgeId(null);
+      setZenStepIndex(0);
+      const d = snapshot?.project.diagrams[id];
+      if (d) {
+        setConnectRelationKind(defaultRelationForDiagram(d.kind));
+        if (d.kind !== 'sequence' && d.kind !== 'class') {
+          setDslSplit(false);
+        }
+      }
+    },
+    [snapshot],
+  );
+
+  const handleSelectElement = useCallback(
+    (elementId: string) => {
+      if (!activeDiagram) return;
+      const node = activeDiagram.nodes.find((n) => n.element_id === elementId);
+      if (node) {
+        setSelectedNodeIds([node.id]);
+        setSelectedEdgeId(null);
+        engineRef.current?.centerOnElement(elementId);
+      }
+    },
+    [activeDiagram],
+  );
+
+  const handleRunScript = useCallback(
+    async (relPath: string) => {
+      try {
+        const out = await bridge.runPythonScript(relPath);
+        notify(out.trim(), 'success');
+        await refreshState();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [notify, refreshState],
+  );
+
+  const handleApplyQuickFix = useCallback(
+    async (fix: QuickFix) => {
+      try {
+        await bridge.applyQuickFix(fix);
+        notify(t('app.notify.appliedQuickFix', { label: fix.label }), 'success');
+        await refreshState();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [notify, refreshState, t],
+  );
+
+  const handleSendCopilot = useCallback(
+    async (text: string) => {
+      const nextMsgs: CopilotMessage[] = [...copilotMessages, { role: 'user', content: text }];
+      setCopilotMessages(nextMsgs);
+      setCopilotBusy(true);
+      try {
+        const resp = await bridge.copilotChat(copilotConfig, nextMsgs, activeDiagram?.name ?? null);
+        setCopilotMessages((prev) => [...prev, { role: 'assistant', content: resp.reply || 'Done.' }]);
+        await refreshState();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setCopilotMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${msg}` }]);
+        notify(msg, 'error');
+      } finally {
+        setCopilotBusy(false);
+      }
+    },
+    [copilotMessages, copilotConfig, activeDiagram, refreshState, notify],
+  );
+
+  const handleUndo = useCallback(async () => {
+    try {
+      await bridge.undo();
+      await refreshState();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [refreshState, notify]);
+
+  const handleRedo = useCallback(async () => {
+    try {
+      await bridge.redo();
+      await refreshState();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [refreshState, notify]);
+
+  const handleUndoAi = useCallback(async () => {
+    try {
+      await bridge.undoLastAiBatch();
+      notify(t('app.notify.revertedAi'), 'info');
+      await refreshState();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [refreshState, notify, t]);
+
+  const toggleZenMode = useCallback(() => {
+    if (!zenMode) {
+      setZenStepIndex(0);
+      setLaserEnabled(settings.zenLaserDefault);
+      setZenMode(true);
+      window.setTimeout(() => engineRef.current?.fitToView(), 40);
+    } else {
+      setZenMode(false);
+    }
+  }, [zenMode, settings.zenLaserDefault]);
+
+  const openWizardForKind = useCallback((kind: DiagramKind = 'class') => {
+    setNewDiagramDefaultKind(kind);
+    setNewDiagramOpen(true);
+  }, []);
+
+  const handleOpenWorkspaceFolder = useCallback(async () => {
+    try {
+      const dir = await bridge.pickWorkspaceFolder();
+      if (!dir) return;
+      const next = await bridge.openWorkspace(dir);
+      setSnapshot(next);
+      recordRecentWorkspace(next);
+      notify(t('app.notify.openedWorkspace', { name: next.project.name }), 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [notify, recordRecentWorkspace, t]);
+
+  const handleResetShowcase = useCallback(async () => {
+    try {
+      const next = await bridge.resetShowcase();
+      setSnapshot(next);
+      setActiveDiagramId(next.project.default_diagram_id);
+      notify(t('app.notify.resetShowcase'), 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [notify, t]);
+
+  const handleDiagramContextMenu = useCallback(
+    (diag: Diagram, clientX: number, clientY: number) => {
+      setContextMenu({
+        x: clientX,
+        y: clientY,
+        items: [
+          {
+            id: 'diag:open',
+            label: t('app.ctx.openDiagram'),
+            onClick: () => {
+              handleSelectDiagram(diag.id);
+              setViewMode('diagram');
+            },
+          },
+          {
+            id: 'diag:rename',
+            label: t('app.ctx.renameDiagram'),
+            icon: <Pencil size={12} />,
+            onClick: () =>
+              openTextPrompt(
+                t('app.prompt.renameDiagramTitle'),
+                t('app.prompt.diagramName'),
+                diag.name,
+                (val) => {
+                  if (val.trim()) {
+                    void execCmd({
+                      kind: 'rename_diagram',
+                      diagram_id: diag.id,
+                      name: val.trim(),
+                    });
+                  }
+                },
+              ),
+          },
+          { id: 'sep', separator: true },
+          {
+            id: 'diag:del',
+            label: t('app.ctx.deleteDiagram'),
+            danger: true,
+            icon: <Trash2 size={12} />,
+            onClick: () =>
+              confirmOrRun(
+                t('app.confirmDeleteTitle'),
+                t('app.confirmDeleteDiagram', { name: diag.name }),
+                () => void execCmd({ kind: 'delete_diagram', diagram_id: diag.id }),
+              ),
+          },
+        ],
+      });
+    },
+    [confirmOrRun, execCmd, handleSelectDiagram, openTextPrompt, t],
+  );
+
+  const handlePackageContextMenu = useCallback(
+    (pkg: Package, clientX: number, clientY: number) => {
+      const pkgCount = snapshot ? Object.keys(snapshot.project.packages).length : 1;
+      setContextMenu({
+        x: clientX,
+        y: clientY,
+        items: [
+          {
+            id: 'pkg:add-class',
+            label: t('app.ctx.newClassInPkg'),
+            onClick: () =>
+              openTextPrompt(pkg.name, t('app.prompt.elementName'), 'NewEntity', (val) => {
+                if (val.trim()) {
+                  void execCmd({
+                    kind: 'create_element',
+                    id: null,
+                    package_id: pkg.id,
+                    name: val.trim(),
+                    element_kind: {
+                      type: 'class',
+                      data: { is_active: false, attributes: [], operations: [] },
+                    },
+                    stereotype: null,
+                    documentation: null,
+                  });
+                }
+              }),
+          },
+          {
+            id: 'pkg:new-diag',
+            label: t('topbar.newDiagramWizard'),
+            icon: <LayoutTemplate size={12} />,
+            onClick: () => openWizardForKind('class'),
+          },
+          {
+            id: 'pkg:rename',
+            label: t('app.ctx.renamePackage'),
+            icon: <Pencil size={12} />,
+            onClick: () =>
+              openTextPrompt(
+                t('app.prompt.renamePackageTitle'),
+                t('app.prompt.packageName'),
+                pkg.name,
+                (val) => {
+                  if (val.trim()) {
+                    void execCmd({
+                      kind: 'rename_package',
+                      package_id: pkg.id,
+                      name: val.trim(),
+                    });
+                  }
+                },
+              ),
+          },
+          { id: 'sep', separator: true },
+          {
+            id: 'pkg:del',
+            label: t('app.ctx.deletePackage'),
+            danger: true,
+            disabled: pkgCount <= 1,
+            icon: <Trash2 size={12} />,
+            onClick: () =>
+              confirmOrRun(
+                t('app.confirmDeleteTitle'),
+                t('app.confirmDeletePackage', { name: pkg.name }),
+                () => void execCmd({ kind: 'delete_package', package_id: pkg.id }),
+              ),
+          },
+        ],
+      });
+    },
+    [snapshot, execCmd, openTextPrompt, openWizardForKind, confirmOrRun, t],
+  );
+
+  const handleElementContextMenu = useCallback(
+    (el: Element, clientX: number, clientY: number) => {
+      const inActive = Boolean(activeDiagram?.nodes.some((n) => n.element_id === el.id));
+      setContextMenu({
+        x: clientX,
+        y: clientY,
+        items: [
+          {
+            id: 'el:focus',
+            label: inActive ? t('app.ctx.selectFocus') : t('app.ctx.addToDiagram'),
+            disabled: !activeDiagram,
+            onClick: () => {
+              if (!activeDiagram) return;
+              if (inActive) {
+                handleSelectElement(el.id);
+              } else {
+                void execCmd({
+                  kind: 'add_node_to_diagram',
+                  diagram_id: activeDiagram.id,
+                  element_id: el.id,
+                  x: 160,
+                  y: 140,
+                  width: null,
+                  height: null,
+                  parent_node_id: null,
+                });
+              }
+            },
+          },
+          {
+            id: 'el:rename',
+            label: t('app.ctx.renameElement'),
+            icon: <Pencil size={12} />,
+            onClick: () =>
+              openTextPrompt(
+                t('app.prompt.renameElementTitle'),
+                t('app.prompt.elementName'),
+                el.name,
+                (val) => {
+                  if (val.trim()) {
+                    void execCmd({
+                      kind: 'update_element',
+                      element_id: el.id,
+                      name: val.trim(),
+                    });
+                  }
+                },
+              ),
+          },
+          { id: 'sep', separator: true },
+          {
+            id: 'el:del',
+            label: t('app.ctx.deleteFromModel'),
+            danger: true,
+            icon: <Trash2 size={12} />,
+            onClick: () =>
+              confirmOrRun(
+                t('app.confirmDeleteTitle'),
+                t('app.confirmDeleteElement', { name: el.name }),
+                () => void execCmd({ kind: 'delete_element', element_id: el.id }),
+              ),
+          },
+        ],
+      });
+    },
+    [activeDiagram, confirmOrRun, execCmd, handleSelectElement, openTextPrompt, t],
+  );
+
+  // Global Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltHeld(true);
+      if (e.code === 'Space' && !isTypingTarget(e.target)) {
+        engineRef.current?.setSpacePanning(true);
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen((o) => !o);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((p) => !p);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setCopilotOpen((o) => !o);
+        return;
+      }
+
+      if (isTypingTarget(e.target)) return;
+
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        void handleRedo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        void handleRedo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        void handleUndo();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (confirmModal) setConfirmModal(null);
+        else if (contextMenu) setContextMenu(null);
+        else if (promptModal) setPromptModal(null);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (newProjectOpen) setNewProjectOpen(false);
+        else if (newDiagramOpen) setNewDiagramOpen(false);
+        else if (paletteOpen) setPaletteOpen(false);
+        else if (exportOpen) setExportOpen(false);
+        else if (gitModalOpen) setGitModalOpen(false);
+        else if (mcpOpen) setMcpOpen(false);
+        else if (zenMode) setZenMode(false);
+        else if (activeTool !== 'select') setActiveTool('select');
+        return;
+      }
+      if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        toggleZenMode();
+        return;
+      }
+      if (zenMode && e.key === 'ArrowRight' && activeDiagram) {
+        const total = Math.max(1, activeDiagram.walkthrough.length);
+        setZenStepIndex((i) => (i + 1) % total);
+        return;
+      }
+      if (zenMode && e.key === 'ArrowLeft' && activeDiagram) {
+        const total = Math.max(1, activeDiagram.walkthrough.length);
+        setZenStepIndex((i) => (i - 1 + total) % total);
+        return;
+      }
+      if (e.key.toLowerCase() === 'v') setActiveTool('select');
+      if (e.key.toLowerCase() === 'h') setActiveTool('pan');
+      if (e.key === '0') engineRef.current?.fitToView();
+      if ((e.key === 'Delete' || e.key === 'Backspace') && activeDiagram) {
+        if (selectedEdgeId) {
+          const edge = activeDiagram.edges.find((ed) => ed.id === selectedEdgeId);
+          if (edge) {
+            confirmOrRun(
+              t('app.confirmDeleteTitle'),
+              t('app.confirmDeleteRelation'),
+              () => void execCmd({ kind: 'delete_relation', relation_id: edge.relation_id }),
+            );
+          }
+        } else if (selectedNodeIds.length > 0) {
+          const cmds = selectedNodeIds.map((nid) => ({
+            kind: 'remove_node_from_diagram',
+            diagram_id: activeDiagram.id,
+            node_id: nid,
+          }));
+          confirmOrRun(
+            t('app.confirmDeleteTitle'),
+            t('app.confirmDeleteBatch', { count: selectedNodeIds.length }),
+            () => void bridge.executeBatch('Remove selected nodes', cmds).then(refreshState),
+          );
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltHeld(false);
+      if (e.code === 'Space') engineRef.current?.setSpacePanning(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    handleUndo,
+    handleRedo,
+    confirmModal,
+    contextMenu,
+    promptModal,
+    settingsOpen,
+    newProjectOpen,
+    newDiagramOpen,
+    paletteOpen,
+    exportOpen,
+    gitModalOpen,
+    mcpOpen,
+    zenMode,
+    activeTool,
+    toggleZenMode,
+    activeDiagram,
+    selectedEdgeId,
+    selectedNodeIds,
+    execCmd,
+    refreshState,
+    confirmOrRun,
+    t,
+  ]);
+
+  const paletteCommands: PaletteCommand[] = useMemo(() => {
+    const list: PaletteCommand[] = diagrams.map((d) => ({
+      id: `diag:${d.id}`,
+      label: t('app.cmd.openDiagram', { name: d.name }),
+      category: t('app.cat.diagram'),
+      action: () => {
+        handleSelectDiagram(d.id);
+        setViewMode('diagram');
+      },
+    }));
+
+    list.push(
+      {
+        id: 'app:settings',
+        label: t('app.cmd.openSettings'),
+        category: t('app.cat.settings'),
+        shortcut: ['CTRL', ','],
+        action: () => openSettings('general'),
+      },
+      {
+        id: 'proj:new',
+        label: t('app.cmd.newEmptyProject'),
+        category: t('app.cat.project'),
+        action: () => setNewProjectOpen(true),
+      },
+      {
+        id: 'diag:wizard',
+        label: t('app.cmd.newDiagram'),
+        category: t('app.cat.diagram'),
+        action: () => openWizardForKind('class'),
+      },
+      {
+        id: 'pkg:new',
+        label: t('app.cmd.newPackage'),
+        category: t('app.cat.model'),
+        action: () =>
+          openTextPrompt(
+            t('app.prompt.newPackageTitle'),
+            t('app.prompt.packageName'),
+            'services',
+            (val) => {
+              if (val.trim()) {
+                void execCmd({ kind: 'create_package', name: val.trim(), parent_id: null });
+              }
+            },
+          ),
+      },
+      {
+        id: 'toggle:copilot',
+        label: t('topbar.copilotTitle'),
+        category: 'AI',
+        shortcut: ['CMD', 'J'],
+        action: () => setCopilotOpen((o) => !o),
+      },
+      {
+        id: 'view:zen',
+        label: t('app.cmd.toggleZen'),
+        category: t('app.cat.presentation'),
+        shortcut: ['F'],
+        action: toggleZenMode,
+      },
+      {
+        id: 'view:xray',
+        label: t('app.cmd.toggleXray'),
+        category: t('app.cat.analysis'),
+        shortcut: ['ALT', 'X'],
+        action: () => setViewMode((m) => (m === 'xray' ? 'diagram' : 'xray')),
+      },
+      {
+        id: 'view:gitdiff',
+        label: t('app.cmd.toggleDiff'),
+        category: t('app.cat.git'),
+        action: () => setViewMode((m) => (m === 'git_diff' ? 'diagram' : 'git_diff')),
+      },
+      {
+        id: 'git:modal',
+        label: t('app.cmd.gitModal'),
+        category: t('app.cat.git'),
+        shortcut: ['SHIFT', 'CMD', 'G'],
+        action: () => setGitModalOpen(true),
+      },
+      {
+        id: 'export:modal',
+        label: t('app.cmd.exportModal'),
+        category: t('app.cat.export'),
+        shortcut: ['SHIFT', 'CMD', 'S'],
+        action: () => setExportOpen(true),
+      },
+    );
+
+    if (snapshot?.workspace_files.includes('scripts/demo_add_notification.py')) {
+      list.push({
+        id: 'script:demo',
+        label: t('app.cmd.runDemo'),
+        category: t('app.cat.automation'),
+        action: () => void handleRunScript('scripts/demo_add_notification.py'),
+      });
+    }
+
+    if (activeDiagram) {
+      list.push({
+        id: 'layout:auto',
+        label: t('app.cmd.autoLayout'),
+        category: t('app.cat.layout'),
+        action: () =>
+          void execCmd({ kind: 'auto_layout', diagram_id: activeDiagram.id, keep_pinned: true }),
+      });
+    }
+
+    return list;
+  }, [
+    diagrams,
+    snapshot,
+    activeDiagram,
+    handleSelectDiagram,
+    execCmd,
+    toggleZenMode,
+    handleRunScript,
+    openWizardForKind,
+    openTextPrompt,
+    openSettings,
+    t,
+  ]);
+
+  if (!snapshot) {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          background: '#0B0D12',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 16,
+          padding: 24,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <img src={nodusLogoLockupUrl} alt="Nodus" width={128} style={{ opacity: 0.94 }} />
+          <span className="brand-beta lg">{APP_STAGE}</span>
+          <span className="badge-chip" style={{ background: '#11141C', border: '1px solid #2A3244', color: '#94A3B8' }}>
+            v{APP_VERSION}
+          </span>
+        </div>
+        <div style={{ color: '#94A3B8', fontSize: 13 }}>
+          {connectError
+            ? t('app.waitingEngine', { err: connectError })
+            : t('app.initializing')}
+        </div>
+        {connectError && (
+          <button type="button" className="pill-btn primary" onClick={() => void refreshState()}>
+            {t('app.retryConnection')}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const packagesList = Object.values(snapshot.project.packages).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const demoScriptAvailable = snapshot.workspace_files.includes('scripts/demo_add_notification.py');
+  const activeStep = activeDiagram?.walkthrough[zenStepIndex] ?? null;
+  const canDslSplit = Boolean(
+    activeDiagram && (activeDiagram.kind === 'sequence' || activeDiagram.kind === 'class'),
+  );
+
+  const commitInlineRename = () => {
+    if (!inlineRename) return;
+    const { elementId, initialName, value } = inlineRename;
+    setInlineRename(null);
+    const trimmed = value.trim();
+    if (trimmed && trimmed !== initialName) {
+      void execCmd({
+        kind: 'update_element',
+        element_id: elementId,
+        name: trimmed,
+      });
+    }
+  };
+
+  return (
+    <div className="nodus-shell">
+      {!zenMode && (
+        <TopBar
+          projectName={snapshot.project.name}
+          diagrams={diagrams}
+          activeDiagramId={activeDiagram?.id ?? null}
+          viewMode={viewMode}
+          dslSplit={dslSplit}
+          canDslSplit={canDslSplit}
+          zoom={activeCamera.zoom}
+          mcpPort={snapshot.mcp_port}
+          gitStatus={snapshot.git_status}
+          copilotOpen={copilotOpen}
+          recentWorkspaces={recentWorkspaces}
+          onSelectDiagram={handleSelectDiagram}
+          onDiagramContextMenu={handleDiagramContextMenu}
+          onSelectMode={setViewMode}
+          onOpenNewProject={() => setNewProjectOpen(true)}
+          onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
+          onOpenRecentWorkspace={async (path) => {
+            try {
+              const next = await bridge.openWorkspace(path);
+              setSnapshot(next);
+              recordRecentWorkspace(next);
+              notify(t('app.notify.openedWorkspace', { name: next.project.name }), 'success');
+            } catch (err) {
+              notify(err instanceof Error ? err.message : String(err), 'error');
+            }
+          }}
+          onResetShowcase={() => void handleResetShowcase()}
+          onOpenNewDiagram={() => openWizardForKind('class')}
+          onToggleDslSplit={() => setDslSplit((s) => !s)}
+          onZoomFit={() => engineRef.current?.fitToView()}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onToggleCopilot={() => setCopilotOpen((o) => !o)}
+          onOpenExport={() => setExportOpen(true)}
+          onOpenGitModal={() => setGitModalOpen(true)}
+          onOpenMcpPopover={() => setMcpOpen(true)}
+          onOpenSettings={() => openSettings('general')}
+        />
+      )}
+
+      <div className="workspace-body">
+        {!zenMode && (
+          <WorkspaceExplorer
+            collapsed={explorerCollapsed}
+            onToggleCollapse={() => setExplorerCollapsed((c) => !c)}
+            project={snapshot.project}
+            activeDiagram={activeDiagram}
+            workspaceDir={snapshot.workspace_dir}
+            workspaceFiles={snapshot.workspace_files}
+            gitFiles={snapshot.git_status?.files ?? []}
+            viewMode={viewMode}
+            gitDiff={gitDiff}
+            commits={gitCommits}
+            branches={gitBranches}
+            baseRef={diffBaseRef}
+            headRef={diffHeadRef}
+            onChangeDiffRefs={(b, h) => {
+              setDiffBaseRef(b);
+              setDiffHeadRef(h);
+            }}
+            onSelectDiagram={(id) => {
+              handleSelectDiagram(id);
+              if (viewMode === 'git_diff' || viewMode === 'xray') return;
+              setViewMode('diagram');
+            }}
+            onSelectElement={handleSelectElement}
+            onRunScript={(rel) => void handleRunScript(rel)}
+            onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
+            onNewProject={() => setNewProjectOpen(true)}
+            onNewDiagram={() => openWizardForKind('class')}
+            onNewPackage={() =>
+              openTextPrompt(
+                t('app.prompt.newPackageTitle'),
+                t('app.prompt.packageName'),
+                'services',
+                (val) => {
+                  if (val.trim()) {
+                    void execCmd({ kind: 'create_package', name: val.trim(), parent_id: null });
+                  }
+                },
+              )
+            }
+            onNewShowcase={() => void handleResetShowcase()}
+            onPackageContextMenu={handlePackageContextMenu}
+            onElementContextMenu={handleElementContextMenu}
+            onDiagramContextMenu={handleDiagramContextMenu}
+          />
+        )}
+
+        <main className="center-stage">
+          {!zenMode && dslSplit && canDslSplit && activeDiagram && (
+            <LiveDslPane
+              diagramId={activeDiagram.id}
+              diagramKind={activeDiagram.kind}
+              dslText={dslText}
+              parseError={dslError}
+              fontSize={settings.dslFontSize}
+              wordWrap={settings.dslWordWrap}
+              autoSync={settings.dslAutoSync}
+              onChangeDsl={handleChangeDsl}
+              onApplyDsl={() => {
+                if (activeDiagram) void applyDslSource(activeDiagram.id, dslText);
+              }}
+              onRefreshDsl={() => {
+                dslDirtyRef.current = false;
+                void loadDslForDiagram(activeDiagram.id);
+              }}
+            />
+          )}
+
+          <div className="canvas-viewport">
+            <canvas ref={canvasRef} className="canvas-el" />
+
+            {/* Empty Project Onboarding (when project has 0 diagrams) */}
+            {!zenMode && diagrams.length === 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  pointerEvents: 'none',
+                  zIndex: 12,
+                }}
+              >
+                <div
+                  className="onboarding-card ui-scaled"
+                  style={{
+                    pointerEvents: 'auto',
+                    width: 'min(560px, calc(90% / var(--ui-scale, 1)))',
+                    padding: 20,
+                    borderRadius: 12,
+                    background: 'rgba(17, 20, 28, 0.92)',
+                    border: '1px solid #2A3244',
+                    backdropFilter: 'blur(16px)',
+                    boxShadow: '0 20px 52px rgba(0,0,0,0.6)',
+                  }}
+                >
+                  <div style={{ fontFamily: 'var(--font-title)', fontSize: 18, letterSpacing: '0.06em', marginBottom: 4 }}>
+                    {t('app.emptyProjectHeading', { name: snapshot.project.name.toUpperCase() })}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: '#94A3B8', marginBottom: 14 }}>
+                    {t('app.emptyProjectSub')}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8, marginBottom: 12 }}>
+                    {getLocalizedDiagramCatalog(locale).map((dt) => (
+                      <button
+                        key={dt.kind}
+                        type="button"
+                        className="palette-item"
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}
+                        onClick={() => openWizardForKind(dt.kind)}
+                      >
+                        <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9' }}>{dt.title}</span>
+                        <span className="mono" style={{ fontSize: 10, color: 'var(--accent-cobalt)' }}>{dt.group}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button type="button" className="pill-btn primary" onClick={() => openWizardForKind('class')}>
+                      <LayoutTemplate size={12} />
+                      <span>{t('app.openDiagramWizard')}</span>
+                    </button>
+                    <button type="button" className="pill-btn" onClick={() => setNewProjectOpen(true)}>
+                      <FilePlus2 size={12} />
+                      <span>{t('topbar.newProject')}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Empty Diagram Quick-Start Hint */}
+            {!zenMode && activeDiagram && activeDiagram.nodes.length === 0 && viewMode === 'diagram' && (
+              <div
+                className="onboarding-card ui-scaled"
+                style={{
+                  position: 'absolute',
+                  top: '44%',
+                  left: '50%',
+                  transform: 'translate(-50%, -50%)',
+                  padding: '16px 20px',
+                  borderRadius: 12,
+                  background: 'rgba(17, 20, 28, 0.88)',
+                  border: '1px solid #2A3244',
+                  backdropFilter: 'blur(14px)',
+                  textAlign: 'center',
+                  maxWidth: 440,
+                  zIndex: 12,
+                }}
+              >
+                <div style={{ fontFamily: 'var(--font-title)', fontSize: 15, letterSpacing: '0.06em', marginBottom: 4 }}>
+                  {t('app.emptyDiagramHeading', { name: activeDiagram.name.toUpperCase() })}
+                </div>
+                <div style={{ fontSize: 12, color: '#94A3B8', marginBottom: 12 }}>
+                  {t('app.emptyDiagramSub')}
+                </div>
+                <div style={{ display: 'flex', gap: 6, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  {getLocalizedDockTools(locale, activeDiagram.kind)
+                    .slice(0, 3)
+                    .map((qt) => (
+                      <button
+                        key={qt.tool}
+                        type="button"
+                        className="pill-btn"
+                        onClick={() => void handleCreateNodeAt(qt.tool, 240, 180)}
+                      >
+                        <span>+ {qt.label}</span>
+                      </button>
+                    ))}
+                  {canDslSplit && (
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={() => setDslSplit(true)}
+                    >
+                      <Code2 size={12} />
+                      <span>{t('app.liveDslBtn')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeDiagram && (
+              <FloatingDock
+                diagramKind={activeDiagram.kind}
+                viewMode={viewMode}
+                zenMode={zenMode}
+                activeTool={activeTool}
+                connectRelationKind={connectRelationKind}
+                canUndo={snapshot.can_undo}
+                canRedo={snapshot.can_redo}
+                showGhosts={showGhosts}
+                showLabels={settings.showDockLabels}
+                showToolHints={settings.showToolHints}
+                commits={gitCommits}
+                headRef={diffHeadRef}
+                walkthrough={activeDiagram.walkthrough}
+                zenStepIndex={zenStepIndex}
+                laserEnabled={laserEnabled}
+                xrayStats={{
+                  incoming: xrayImpact?.incoming_count ?? 0,
+                  outgoing: xrayImpact?.outgoing_count ?? 0,
+                  warnings: diagnostics.filter((d) => d.severity !== 'info').length,
+                }}
+                onSelectTool={(tool, relKind) => {
+                  setActiveTool(tool);
+                  if (relKind) setConnectRelationKind(relKind);
+                }}
+                onUndo={() => void handleUndo()}
+                onRedo={() => void handleRedo()}
+                onAutoLayout={() =>
+                  void execCmd({
+                    kind: 'auto_layout',
+                    diagram_id: activeDiagram.id,
+                    keep_pinned: true,
+                  })
+                }
+                onToggleGhosts={() => setShowGhosts((g) => !g)}
+                onSelectCommitHead={(refStr) => setDiffHeadRef(refStr)}
+                onZenStep={(delta) => {
+                  const total = Math.max(1, activeDiagram.walkthrough.length);
+                  setZenStepIndex((i) => (i + delta + total) % total);
+                }}
+                onToggleLaser={() => setLaserEnabled((l) => !l)}
+                onFitView={() => engineRef.current?.fitToView()}
+                onExitZen={() => setZenMode(false)}
+              />
+            )}
+
+            {!zenMode && viewMode === 'xray' && activeDiagram && (
+              <XRayQuickFixOverlay
+                diagram={activeDiagram}
+                camera={activeCamera}
+                diagnostics={diagnostics}
+                onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
+              />
+            )}
+
+            {!zenMode &&
+              activeDiagram &&
+              (settings.minimapMode === 'always' ||
+                (settings.minimapMode === 'xray' && viewMode === 'xray')) && (
+                <Minimap
+                  diagram={activeDiagram}
+                  viewportRect={
+                    engineRef.current?.getViewportWorldRect() ?? { x: 0, y: 0, w: 900, h: 600 }
+                  }
+                  xrayImpact={xrayImpact}
+                  onPanTo={(wx, wy) => engineRef.current?.panToWorldPoint(wx, wy)}
+                />
+              )}
+
+            {inlineRename && (
+              <div
+                style={{
+                  position: 'fixed',
+                  left: Math.min(window.innerWidth - 220, Math.max(12, inlineRename.x - 80)),
+                  top: Math.max(48, inlineRename.y - 16),
+                  zIndex: 70,
+                }}
+              >
+                <input
+                  autoFocus
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="input-dark ui-scaled"
+                  style={{
+                    width: 190,
+                    borderColor: 'var(--accent-cobalt)',
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.65)',
+                  }}
+                  value={inlineRename.value}
+                  onChange={(e) => setInlineRename({ ...inlineRename, value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitInlineRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setInlineRename(null);
+                    }
+                  }}
+                  onBlur={commitInlineRename}
+                />
+              </div>
+            )}
+          </div>
+        </main>
+
+        {!zenMode &&
+          (copilotOpen ? (
+            <AiCopilotDrawer
+              open={copilotOpen}
+              onClose={() => setCopilotOpen(false)}
+              config={copilotConfig}
+              onUpdateConfig={(next) => {
+                setCopilotConfig(next);
+                try {
+                  localStorage.setItem(COPILOT_STORAGE_KEY, JSON.stringify(next));
+                } catch {
+                  // ignore quota
+                }
+              }}
+              messages={copilotMessages}
+              aiLog={snapshot.ai_log}
+              canUndoAi={snapshot.can_undo_ai}
+              lastAiLabel={snapshot.last_ai_label}
+              busy={copilotBusy}
+              demoScriptAvailable={demoScriptAvailable}
+              onSendPrompt={(p) => void handleSendCopilot(p)}
+              onUndoAi={() => void handleUndoAi()}
+              onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
+              onOpenFullSettings={() => openSettings('project_ai')}
+            />
+          ) : (
+            <Inspector
+              collapsed={inspectorCollapsed}
+              onToggleCollapse={() => setInspectorCollapsed((c) => !c)}
+              project={snapshot.project}
+              diagram={activeDiagram}
+              selectedNodeIds={selectedNodeIds}
+              selectedEdgeId={selectedEdgeId}
+              viewMode={viewMode}
+              xrayImpact={xrayImpact}
+              diagnostics={diagnostics}
+              gitDiff={gitDiff}
+              onExecuteCommand={(cmd) => {
+                if (cmd.kind === 'delete_element') {
+                  const eid = String(cmd.element_id ?? '');
+                  const elName = snapshot.project.elements[eid]?.name ?? eid;
+                  confirmOrRun(
+                    t('app.confirmDeleteTitle'),
+                    t('app.confirmDeleteElement', { name: elName }),
+                    () => void execCmd(cmd),
+                  );
+                } else if (cmd.kind === 'delete_relation') {
+                  confirmOrRun(
+                    t('app.confirmDeleteTitle'),
+                    t('app.confirmDeleteRelation'),
+                    () => void execCmd(cmd),
+                  );
+                } else {
+                  void execCmd(cmd);
+                }
+              }}
+              onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
+              onSelectElement={handleSelectElement}
+              onNewDiagram={() => openWizardForKind('class')}
+            />
+          ))}
+      </div>
+
+      {zenMode && (
+        <ZenOverlay
+          step={activeStep}
+          stepNumber={zenStepIndex + 1}
+          onExit={() => setZenMode(false)}
+        />
+      )}
+
+      <NewProjectModal
+        open={newProjectOpen}
+        onClose={() => setNewProjectOpen(false)}
+        onCreated={async (name, path, description, showcase, initialDiagram) => {
+          setNewProjectOpen(false);
+          try {
+            const next = await bridge.createWorkspace({
+              name,
+              path,
+              description,
+              showcase,
+              initialDiagram,
+            });
+            setSnapshot(next);
+            setActiveDiagramId(next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null);
+            setSelectedNodeIds([]);
+            setSelectedEdgeId(null);
+            recordRecentWorkspace(next);
+            notify(t('app.notify.createdProject', { name: next.project.name }), 'success');
+          } catch (err) {
+            notify(err instanceof Error ? err.message : String(err), 'error');
+          }
+        }}
+      />
+
+      <NewDiagramModal
+        open={newDiagramOpen}
+        initialKind={newDiagramDefaultKind}
+        packages={packagesList}
+        onClose={() => setNewDiagramOpen(false)}
+        onCreate={async (name, kind) => {
+          const did = crypto.randomUUID();
+          await execCmd({
+            kind: 'create_diagram',
+            id: did,
+            name,
+            diagram_kind: kind,
+          });
+          setActiveDiagramId(did);
+          setViewMode('diagram');
+          setConnectRelationKind(defaultRelationForDiagram(kind));
+        }}
+      />
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {promptModal && (
+        <div className="modal-backdrop" onClick={() => setPromptModal(null)}>
+          <form
+            className="modal-card"
+            style={{ width: 'min(400px, 90vw)' }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cb = promptModal.onConfirm;
+              setPromptModal(null);
+              cb(promptInputVal);
+            }}
+          >
+            <div className="panel-header">
+              <span>{promptModal.title.toUpperCase()}</span>
+            </div>
+            <div className="panel-scroll" style={{ padding: 14 }}>
+              <div className="section-label">{promptModal.label}</div>
+              <input
+                autoFocus
+                onFocus={(e) => e.currentTarget.select()}
+                className="input-dark"
+                value={promptInputVal}
+                onChange={(e) => setPromptInputVal(e.target.value)}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+                <button type="button" className="pill-btn" onClick={() => setPromptModal(null)}>
+                  {t('common.cancel')}
+                </button>
+                <button type="submit" className="pill-btn primary">
+                  {t('common.confirm')}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {confirmModal && (
+        <div className="modal-backdrop" onClick={() => setConfirmModal(null)}>
+          <div
+            className="modal-card"
+            style={{ width: 'min(420px, calc(90vw / var(--ui-scale, 1)))' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="panel-header">
+              <span>{confirmModal.title.toUpperCase()}</span>
+            </div>
+            <div className="panel-scroll" style={{ padding: 14 }}>
+              <div style={{ fontSize: 12.5, color: '#CBD5E1', lineHeight: 1.5 }}>
+                {confirmModal.message}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                <button type="button" className="pill-btn" onClick={() => setConfirmModal(null)}>
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  style={{ background: '#EF4444', borderColor: '#EF4444' }}
+                  onClick={() => {
+                    const cb = confirmModal.onConfirm;
+                    setConfirmModal(null);
+                    cb();
+                  }}
+                >
+                  {t('common.delete')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        project={snapshot.project}
+        workspaceDir={snapshot.workspace_dir}
+        mcpPort={snapshot.mcp_port}
+        copilotConfig={copilotConfig}
+        onUpdateCopilotConfig={(next) => {
+          setCopilotConfig(next);
+          try {
+            localStorage.setItem(COPILOT_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore quota
+          }
+        }}
+        onUpdateProjectMetadata={async (payload) => {
+          await execCmd({
+            kind: 'update_project_metadata',
+            name: payload.name,
+            description: payload.description,
+            version: payload.version,
+            default_diagram_id: payload.default_diagram_id,
+            clear_default_diagram: payload.clear_default_diagram,
+          });
+        }}
+        onOpenNewProject={() => setNewProjectOpen(true)}
+        onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
+        onNotify={notify}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        commands={paletteCommands}
+        onClose={() => setPaletteOpen(false)}
+      />
+
+      <ExportModal
+        open={exportOpen}
+        diagram={activeDiagram}
+        defaultTheme={settings.defaultExportTheme}
+        pngScale={settings.pngExportScale}
+        onExportPng={(theme, scale) => engineRef.current?.exportPngDataUrl(scale, theme) ?? null}
+        onNotify={notify}
+        onClose={() => setExportOpen(false)}
+      />
+
+      <GitModal
+        open={gitModalOpen}
+        gitStatus={snapshot.git_status}
+        branches={gitBranches}
+        onInit={async () => {
+          try {
+            await bridge.gitInit();
+            notify(t('app.notify.gitInit'), 'success');
+            await refreshState();
+          } catch (err) {
+            notify(String(err), 'error');
+          }
+        }}
+        onCommit={async (msg) => {
+          try {
+            const hash = await bridge.gitCommit(msg);
+            notify(t('app.notify.gitCommitted', { hash: hash.slice(0, 7) }), 'success');
+            await refreshState();
+          } catch (err) {
+            notify(String(err), 'error');
+          }
+        }}
+        onCheckout={async (branch, create) => {
+          try {
+            const next = await bridge.gitCheckout(branch, create);
+            setSnapshot(next);
+            notify(t('app.notify.gitSwitched', { branch }), 'success');
+            setGitBranches(await bridge.gitBranches());
+          } catch (err) {
+            notify(String(err), 'error');
+          }
+        }}
+        onPushOrPublish={async (repoName, isPrivate) => {
+          try {
+            const msg = await bridge.gitPushOrPublish(repoName, isPrivate);
+            notify(msg, 'success');
+            await refreshState();
+          } catch (err) {
+            notify(String(err), 'error');
+          }
+        }}
+        onOpenVisualDiff={() => setViewMode('git_diff')}
+        onClose={() => setGitModalOpen(false)}
+      />
+
+      <McpPopover
+        open={mcpOpen}
+        mcpPort={snapshot.mcp_port}
+        aiLog={snapshot.ai_log}
+        onNotify={notify}
+        onClose={() => setMcpOpen(false)}
+      />
+
+      <ToastStack
+        items={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+      />
+    </div>
+  );
+};
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+}

@@ -1,0 +1,515 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use nodus_core::command::{ActorTag, AiAttribution, Command, CommandOutcome};
+use nodus_core::diagram::DiagramKind;
+use nodus_core::dsl;
+use nodus_core::export::{export_plantuml, export_svg, SvgTheme};
+use nodus_core::git::{self, GitCommitInfo, GitStatusReport, VisualDiffReport};
+use nodus_core::linter::{apply_quick_fix, run_linter, Diagnostic, QuickFix};
+use nodus_core::model::{slugify, Project, XRayImpact};
+use nodus_core::storage::showcase::init_showcase_workspace;
+use nodus_core::storage::{list_workspace_files, load_project, save_project};
+use nodus_mcp::{AiLogEntry, SharedEngine};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use crate::copilot::{self, CopilotConfig, CopilotMessage, CopilotResponse};
+use crate::watcher::{start_workspace_watcher, WorkspaceWatcher};
+
+pub struct AppState {
+    pub engine: SharedEngine,
+    pub watcher: Arc<Mutex<Option<WorkspaceWatcher>>>,
+    pub showcase_dir: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppStateSnapshot {
+    pub project: Project,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub can_undo_ai: bool,
+    pub last_ai_label: Option<String>,
+    pub ai_attributions: BTreeMap<Uuid, AiAttribution>,
+    pub ai_log: Vec<AiLogEntry>,
+    pub mcp_port: u16,
+    pub workspace_dir: Option<String>,
+    pub workspace_files: Vec<String>,
+    pub git_status: Option<GitStatusReport>,
+}
+
+async fn build_snapshot(engine: &SharedEngine) -> AppStateSnapshot {
+    let st = engine.read().await;
+    let workspace_dir = st
+        .workspace_dir
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string());
+    let workspace_files = st
+        .workspace_dir
+        .as_deref()
+        .and_then(|d| list_workspace_files(d).ok())
+        .unwrap_or_default();
+    let git_status = st
+        .workspace_dir
+        .as_deref()
+        .and_then(|d| git::git_status(d).ok());
+
+    AppStateSnapshot {
+        project: st.bus.project().clone(),
+        can_undo: st.bus.can_undo(),
+        can_redo: st.bus.can_redo(),
+        can_undo_ai: st.bus.can_undo_ai(),
+        last_ai_label: st.bus.last_ai_label().map(|s| s.to_string()),
+        ai_attributions: st.ai_attributions().clone(),
+        ai_log: st.ai_log.clone(),
+        mcp_port: st.mcp_port,
+        workspace_dir,
+        workspace_files,
+        git_status,
+    }
+}
+
+#[tauri::command]
+pub async fn get_app_state(state: State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    Ok(build_snapshot(&state.engine).await)
+}
+
+#[tauri::command]
+pub async fn execute_command(
+    state: State<'_, AppState>,
+    command: Command,
+    actor: Option<ActorTag>,
+) -> Result<CommandOutcome, String> {
+    let mut st = state.engine.write().await;
+    st.execute(actor.unwrap_or(ActorTag::Human), command)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn execute_batch(
+    state: State<'_, AppState>,
+    label: String,
+    commands: Vec<Command>,
+    actor: Option<ActorTag>,
+) -> Result<CommandOutcome, String> {
+    let mut st = state.engine.write().await;
+    st.execute_batch(actor.unwrap_or(ActorTag::Human), label, commands)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn undo(state: State<'_, AppState>) -> Result<CommandOutcome, String> {
+    let mut st = state.engine.write().await;
+    st.undo().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn redo(state: State<'_, AppState>) -> Result<CommandOutcome, String> {
+    let mut st = state.engine.write().await;
+    st.redo().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn undo_last_ai_batch(state: State<'_, AppState>) -> Result<CommandOutcome, String> {
+    let mut st = state.engine.write().await;
+    st.undo_last_ai_batch().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn open_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<AppStateSnapshot, String> {
+    let dir = PathBuf::from(&path);
+    let project = load_project(&dir).map_err(|e| e.to_string())?;
+    {
+        let mut st = state.engine.write().await;
+        st.workspace_dir = Some(dir.clone());
+        st.execute(ActorTag::System, Command::ReplaceProject { project })
+            .map_err(|e| e.to_string())?;
+    }
+    restart_watcher(&app, &state, dir).await?;
+    Ok(build_snapshot(&state.engine).await)
+}
+
+#[tauri::command]
+pub async fn create_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: Option<String>,
+    name: String,
+    description: Option<String>,
+    showcase: bool,
+    initial_diagram: Option<DiagramKind>,
+) -> Result<AppStateSnapshot, String> {
+    let trimmed_name = if name.trim().is_empty() {
+        "Nodus Project".to_string()
+    } else {
+        name.trim().to_string()
+    };
+
+    let dir = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let base_root = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("nodus"))
+                .join("projects");
+            let base_slug = slugify(&trimmed_name);
+            let mut candidate = base_root.join(&base_slug);
+            let mut idx = 2usize;
+            while candidate.exists() {
+                candidate = base_root.join(format!("{base_slug}-{idx}"));
+                idx += 1;
+            }
+            candidate
+        }
+    };
+
+    let project = if showcase {
+        init_showcase_workspace(&dir).map_err(|e| e.to_string())?
+    } else {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut p = Project::new(&trimmed_name);
+        if let Some(desc) = description {
+            p.description = desc.trim().to_string();
+        }
+        if let Some(kind) = initial_diagram {
+            let diag_name = match kind {
+                DiagramKind::Class => "Class Diagram",
+                DiagramKind::UseCase => "Use Case Diagram",
+                DiagramKind::Sequence => "Sequence Diagram",
+                DiagramKind::Bpmn => "BPMN Process",
+                DiagramKind::ErikssonPenker => "Eriksson-Penker Process",
+            };
+            let d = nodus_core::diagram::Diagram::new(diag_name, kind, slugify(diag_name));
+            let did = d.id;
+            p.diagrams.insert(did, d);
+            p.default_diagram_id = Some(did);
+        }
+        save_project(&p, &dir).map_err(|e| e.to_string())?;
+        git::git_init(&dir).map_err(|e| e.to_string())?;
+        let _ = git::git_commit(&dir, "chore: initialize project");
+        p
+    };
+    {
+        let mut st = state.engine.write().await;
+        st.workspace_dir = Some(dir.clone());
+        st.execute(ActorTag::System, Command::ReplaceProject { project })
+            .map_err(|e| e.to_string())?;
+    }
+    restart_watcher(&app, &state, dir).await?;
+    Ok(build_snapshot(&state.engine).await)
+}
+
+#[tauri::command]
+pub async fn reset_showcase(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    let dir = state.showcase_dir.clone();
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let project = init_showcase_workspace(&dir).map_err(|e| e.to_string())?;
+    {
+        let mut st = state.engine.write().await;
+        st.workspace_dir = Some(dir.clone());
+        st.execute(ActorTag::System, Command::ReplaceProject { project })
+            .map_err(|e| e.to_string())?;
+    }
+    restart_watcher(&app, &state, dir).await?;
+    Ok(build_snapshot(&state.engine).await)
+}
+
+#[tauri::command]
+pub async fn get_diagram_dsl(
+    state: State<'_, AppState>,
+    diagram_id: Uuid,
+) -> Result<String, String> {
+    let st = state.engine.read().await;
+    dsl::format_diagram_dsl(st.bus.project(), diagram_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn apply_diagram_dsl(
+    state: State<'_, AppState>,
+    diagram_id: Uuid,
+    source: String,
+) -> Result<CommandOutcome, String> {
+    let mut st = state.engine.write().await;
+    st.execute(
+        ActorTag::Human,
+        Command::ApplyDsl { diagram_id, source },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_xray_impact(
+    state: State<'_, AppState>,
+    element_id: Uuid,
+) -> Result<XRayImpact, String> {
+    let st = state.engine.read().await;
+    st.bus
+        .project()
+        .x_ray_impact(element_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_linter_cmd(state: State<'_, AppState>) -> Result<Vec<Diagnostic>, String> {
+    let st = state.engine.read().await;
+    Ok(run_linter(st.bus.project()))
+}
+
+#[tauri::command]
+pub async fn apply_quick_fix_cmd(
+    state: State<'_, AppState>,
+    quick_fix: QuickFix,
+) -> Result<CommandOutcome, String> {
+    let mut st = state.engine.write().await;
+    let mut working = st.bus.project().clone();
+    apply_quick_fix(&mut working, &quick_fix, ActorTag::Human).map_err(|e| e.to_string())?;
+    st.execute(ActorTag::Human, Command::ReplaceProject { project: working })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_init_cmd(state: State<'_, AppState>) -> Result<GitStatusReport, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_init(&dir).map_err(|e| e.to_string())?;
+    git::git_status(&dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_status_cmd(state: State<'_, AppState>) -> Result<GitStatusReport, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_status(&dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_commit_cmd(
+    state: State<'_, AppState>,
+    message: String,
+) -> Result<String, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_commit(&dir, &message).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_branches_cmd(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_branches(&dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_checkout_cmd(
+    state: State<'_, AppState>,
+    target: String,
+    create_if_missing: bool,
+) -> Result<AppStateSnapshot, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_checkout(&dir, &target, create_if_missing).map_err(|e| e.to_string())?;
+    let project = load_project(&dir).map_err(|e| e.to_string())?;
+    {
+        let mut st = state.engine.write().await;
+        st.execute(ActorTag::System, Command::ReplaceProject { project })
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(build_snapshot(&state.engine).await)
+}
+
+#[tauri::command]
+pub async fn git_log_cmd(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<GitCommitInfo>, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_log(&dir, limit.unwrap_or(20)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_visual_diff_cmd(
+    state: State<'_, AppState>,
+    base_ref: String,
+    head_ref: String,
+    diagram_id: Uuid,
+) -> Result<VisualDiffReport, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_visual_diff(&dir, &base_ref, &head_ref, diagram_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn git_push_or_publish(
+    state: State<'_, AppState>,
+    repo_name: Option<String>,
+    private: bool,
+) -> Result<String, String> {
+    let dir = workspace_dir(&state).await?;
+    git::git_push_or_publish_github(&dir, repo_name.as_deref(), private).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_svg_cmd(
+    state: State<'_, AppState>,
+    diagram_id: Uuid,
+    theme: SvgTheme,
+) -> Result<String, String> {
+    let st = state.engine.read().await;
+    export_svg(st.bus.project(), diagram_id, theme).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_plantuml_cmd(
+    state: State<'_, AppState>,
+    diagram_id: Uuid,
+) -> Result<String, String> {
+    let st = state.engine.read().await;
+    export_plantuml(st.bus.project(), diagram_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_text_file(path: String, content: String) -> Result<(), String> {
+    std::fs::write(&path, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_binary_base64_file(path: String, base64_data: String) -> Result<(), String> {
+    let stripped = base64_data
+        .split_once(',')
+        .map(|(_, b)| b)
+        .unwrap_or(&base64_data);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(stripped)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn read_workspace_file(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<String, String> {
+    let dir = workspace_dir(&state).await?;
+    let target = resolve_safe_rel(&dir, &rel_path)?;
+    std::fs::read_to_string(&target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_workspace_file(
+    state: State<'_, AppState>,
+    rel_path: String,
+    content: String,
+) -> Result<(), String> {
+    let dir = workspace_dir(&state).await?;
+    let target = resolve_safe_rel(&dir, &rel_path)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&target, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_python_script(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<String, String> {
+    let dir = workspace_dir(&state).await?;
+    let script = resolve_safe_rel(&dir, &rel_path)?;
+    let port = state.engine.read().await.mcp_port;
+    let rpc_url = format!("http://127.0.0.1:{port}/mcp");
+    let scripts_dir = dir.join("scripts");
+    let mut py_path = scripts_dir.to_string_lossy().to_string();
+    if let Ok(existing) = std::env::var("PYTHONPATH") {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        py_path = format!("{py_path}{sep}{existing}");
+    }
+
+    let output = tokio::task::spawn_blocking(move || {
+        let candidates: &[(&str, &[&str])] = if cfg!(windows) {
+            &[("py", &["-3"]), ("python", &[]), ("python3", &[])]
+        } else {
+            &[("python3", &[]), ("python", &[])]
+        };
+        for (bin, args) in candidates {
+            let mut cmd = StdCommand::new(bin);
+            for a in *args {
+                cmd.arg(a);
+            }
+            cmd.arg(&script)
+                .env("NODUS_RPC_URL", &rpc_url)
+                .env("PYTHONPATH", &py_path);
+            match cmd.output() {
+                Ok(out) => return Ok(out),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("Python 3 interpreter not found on PATH".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    if output.status.success() {
+        Ok(if stdout.trim().is_empty() {
+            "Script executed successfully.".to_string()
+        } else {
+            stdout
+        })
+    } else {
+        Err(format!("Script failed: {stderr}\n{stdout}"))
+    }
+}
+
+#[tauri::command]
+pub async fn copilot_chat(
+    state: State<'_, AppState>,
+    config: CopilotConfig,
+    messages: Vec<CopilotMessage>,
+    active_diagram_name: Option<String>,
+) -> Result<CopilotResponse, String> {
+    copilot::run_copilot_chat(&state.engine, config, messages, active_diagram_name).await
+}
+
+async fn workspace_dir(state: &State<'_, AppState>) -> Result<PathBuf, String> {
+    state
+        .engine
+        .read()
+        .await
+        .workspace_dir
+        .clone()
+        .ok_or_else(|| "no workspace directory is currently open".to_string())
+}
+
+fn resolve_safe_rel(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    let p = Path::new(rel);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("invalid relative workspace path".into());
+    }
+    Ok(base.join(p))
+}
+
+async fn restart_watcher(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    dir: PathBuf,
+) -> Result<(), String> {
+    let mut guard = state.watcher.lock().await;
+    *guard = None;
+    let new_watcher = start_workspace_watcher(app.clone(), state.engine.clone(), dir)?;
+    *guard = Some(new_watcher);
+    Ok(())
+}
