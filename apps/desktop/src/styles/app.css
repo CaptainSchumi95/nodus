@@ -243,6 +243,12 @@ textarea {
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
 }
 
+.pill-btn.active-amber {
+  border-color: var(--accent-amber);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+}
+
 .pill-btn.primary {
   background: var(--accent-cobalt);
   border-color: var(--accent-cobalt);
@@ -271,6 +277,243 @@ textarea {
   display: flex;
   position: relative;
   overflow: hidden;
+}
+
+/* Slim Left & Right IDE Activity Rails */
+.activity-rail {
+  width: 44px;
+  min-width: 44px;
+  background: #080a0f;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0 8px;
+  gap: 4px;
+  position: relative;
+  z-index: 25;
+  overflow: visible;
+  flex-shrink: 0;
+  zoom: var(--ui-scale, 1);
+}
+
+.activity-rail.left {
+  border-right: 1px solid #1c2230;
+}
+
+.activity-rail.right {
+  border-left: 1px solid #1c2230;
+}
+
+.rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.rail-group.bottom {
+  margin-top: auto;
+}
+
+.rail-sep {
+  width: 18px;
+  height: 1px;
+  background: #1e2433;
+  margin: 3px 0;
+}
+
+.rail-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.activity-rail.right .rail-btn {
+  border-radius: 999px;
+  background: rgba(20, 25, 36, 0.68);
+  border-color: #202736;
+}
+
+.rail-btn:hover:not(.is-disabled) {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: #2a3244;
+}
+
+.rail-btn.is-disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+
+.rail-btn.active::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2.5px;
+  height: 18px;
+  background: var(--accent-cobalt);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.75);
+}
+
+.activity-rail.left .rail-btn.active::before {
+  left: -7px;
+  border-radius: 0 3px 3px 0;
+}
+
+.activity-rail.right .rail-btn.active::before {
+  right: -7px;
+  border-radius: 3px 0 0 3px;
+}
+
+.rail-btn.active.accent-cobalt {
+  color: var(--text-primary);
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.38);
+}
+
+.rail-btn.active.accent-cyan {
+  color: var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.38);
+}
+
+.rail-btn.active.accent-cyan::before {
+  background: var(--accent-cyan);
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.75);
+}
+
+.rail-btn.active.accent-amber {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.rail-btn.active.accent-amber::before {
+  background: var(--accent-amber);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
+}
+
+.rail-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  border: 1.5px solid #080a0f;
+}
+
+.rail-dot.tone-emerald {
+  background: #34d399;
+}
+
+.rail-dot.tone-amber {
+  background: #f59e0b;
+}
+
+.rail-dot.tone-coral {
+  background: #f87171;
+}
+
+.rail-badge {
+  position: absolute;
+  top: 1px;
+  right: 0px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 12px;
+  text-align: center;
+  border: 1.5px solid #080a0f;
+}
+
+.rail-badge.tone-amber {
+  background: #f59e0b;
+  color: #0b0d12;
+}
+
+.rail-badge.tone-coral {
+  background: #f87171;
+  color: #0b0d12;
+}
+
+.rail-badge.tone-cobalt {
+  background: var(--accent-cobalt);
+  color: #ffffff;
+}
+
+.rail-btn::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%) scale(0.96);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #141924;
+  border: 1px solid #2a3244;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+  transition: opacity 0.12s ease 0.12s, transform 0.12s ease 0.12s;
+  z-index: 60;
+}
+
+.activity-rail.left .rail-btn::after {
+  left: calc(100% + 10px);
+}
+
+.activity-rail.right .rail-btn::after {
+  right: calc(100% + 10px);
+}
+
+.rail-btn:hover::after {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
+.rail-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rail-version {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.02em;
+  color: #475569;
+  background: transparent;
+  border: none;
+  padding: 2px 3px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.rail-version:hover {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .side-panel {
@@ -1431,4 +1674,61 @@ textarea {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.attachment-pdf-card {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid #262e40;
+  background: #080a0f;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.attachment-pdf-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.attachment-pdf-preview {
+  width: 36px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid #232938;
+  background: #ffffff;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.attachment-pdf-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.attachment-pdf-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.attachment-pdf-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid #1d2332;
+  max-height: 148px;
+  overflow-y: auto;
+  background: #06080c;
 }

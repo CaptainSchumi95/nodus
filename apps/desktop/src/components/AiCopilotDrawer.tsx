@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Eye,
   FileImage,
+  FileText,
   LogIn,
   Paperclip,
   Play,
@@ -101,6 +102,8 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
   const [activityExpanded, setActivityExpanded] = useState(false);
   const [stagedAttachments, setStagedAttachments] = useState<CopilotUiAttachment[]>([]);
   const [processingFiles, setProcessingFiles] = useState(false);
+  const [processingLabel, setProcessingLabel] = useState<string | null>(null);
+  const [expandedPdfGroups, setExpandedPdfGroups] = useState<Set<string>>(() => new Set());
   const [dragOver, setDragOver] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -167,10 +170,20 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
   const ingestFiles = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
     setProcessingFiles(true);
+    setProcessingLabel(null);
     try {
       const { attachments, warnings } = await processFilesToAttachments(
         files,
-        stagedAttachments.length,
+        stagedAttachments.filter((a) => a.kind === 'image').length,
+        (info) => {
+          setProcessingLabel(
+            t('copilot.processingProgress', {
+              name: info.fileName,
+              page: info.page,
+              total: info.total,
+            }),
+          );
+        },
       );
       if (attachments.length > 0) {
         setStagedAttachments((prev) => [...prev, ...attachments]);
@@ -180,7 +193,159 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
       }
     } finally {
       setProcessingFiles(false);
+      setProcessingLabel(null);
     }
+  };
+
+  const togglePdfGroup = (key: string) => {
+    setExpandedPdfGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const renderAttachmentGroups = (
+    items: CopilotUiAttachment[],
+    removable: boolean,
+    scopeKey: string,
+  ) => {
+    const groups: Array<{ key: string; items: CopilotUiAttachment[] }> = [];
+    const byKey = new Map<string, CopilotUiAttachment[]>();
+    for (const att of items) {
+      const key = att.group_id ?? att.id;
+      let arr = byKey.get(key);
+      if (!arr) {
+        arr = [];
+        byKey.set(key, arr);
+        groups.push({ key, items: arr });
+      }
+      arr.push(att);
+    }
+
+    return (
+      <div className="attachment-strip" style={{ paddingTop: 0 }}>
+        {groups.map((grp) => {
+          const first = grp.items[0]!;
+          if (grp.items.length === 1 && first.kind === 'image') {
+            return (
+              <div key={grp.key} className="attachment-thumb" title={first.name}>
+                {first.preview_url && <img src={first.preview_url} alt={first.name} />}
+                <div className="attachment-thumb-label">{first.name}</div>
+                {removable && (
+                  <button
+                    type="button"
+                    className="attachment-remove-btn"
+                    onClick={() =>
+                      setStagedAttachments((prev) => prev.filter((item) => item.id !== first.id))
+                    }
+                    aria-label="Remove attachment"
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+            );
+          }
+
+          const expandKey = `${scopeKey}:${grp.key}`;
+          const expanded = expandedPdfGroups.has(expandKey);
+          const renderedPages = grp.items.filter((a) => Boolean(a.preview_url));
+          const heroThumb =
+            renderedPages.find((a) => a.is_diagram_page) ?? renderedPages[0] ?? null;
+          const totalPages = first.total_pages ?? grp.items.length;
+          const docName = first.source_name ?? first.name;
+
+          return (
+            <div key={grp.key} className="attachment-pdf-card">
+              <div className="attachment-pdf-header">
+                <div className="attachment-pdf-preview">
+                  {heroThumb ? (
+                    <img src={heroThumb.preview_url} alt={docName} />
+                  ) : (
+                    <FileText size={15} color="#4F8CFF" />
+                  )}
+                </div>
+                <div className="attachment-pdf-meta">
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: '#F1F5F9',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={docName}
+                  >
+                    {docName}
+                  </div>
+                  <div className="mono" style={{ fontSize: 10, color: '#94A3B8' }}>
+                    {t('copilot.pdfSummary', {
+                      pages: totalPages,
+                      images: renderedPages.length,
+                    })}
+                  </div>
+                </div>
+                {renderedPages.length > 0 && (
+                  <button
+                    type="button"
+                    className="copilot-icon-btn"
+                    onClick={() => togglePdfGroup(expandKey)}
+                    aria-label="Toggle PDF pages"
+                  >
+                    {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                )}
+                {removable && (
+                  <button
+                    type="button"
+                    className="copilot-icon-btn"
+                    onClick={() =>
+                      setStagedAttachments((prev) =>
+                        prev.filter((item) => (item.group_id ?? item.id) !== grp.key),
+                      )
+                    }
+                    aria-label="Remove PDF"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              {expanded && renderedPages.length > 0 && (
+                <div className="attachment-pdf-pages">
+                  {renderedPages.map((pg) => (
+                    <div key={pg.id} className="attachment-thumb" title={pg.name}>
+                      <img src={pg.preview_url} alt={pg.name} />
+                      <div className="attachment-thumb-label">
+                        p.{pg.page_number ?? '?'}
+                        {pg.is_diagram_page ? ' · diag' : ''}
+                      </div>
+                      {removable && (
+                        <button
+                          type="button"
+                          className="attachment-remove-btn"
+                          onClick={() =>
+                            setStagedAttachments((prev) =>
+                              prev.filter((item) => item.id !== pg.id),
+                            )
+                          }
+                          aria-label="Remove page"
+                        >
+                          <X size={10} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -397,13 +562,8 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
           return (
             <div key={idx} className={bubbleClass}>
               {m.attachments && m.attachments.length > 0 && (
-                <div className="chat-thumb-grid">
-                  {m.attachments.map((att) => (
-                    <div key={att.id} className="chat-thumb-item" title={att.name}>
-                      <img src={att.preview_url} alt={att.name} />
-                      <div className="attachment-thumb-label">{att.name}</div>
-                    </div>
-                  ))}
+                <div style={{ marginBottom: 6 }}>
+                  {renderAttachmentGroups(m.attachments, false, `msg_${idx}`)}
                 </div>
               )}
 
@@ -606,7 +766,7 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
                       )}
                     </div>
 
-                    {filtered.slice(0, 12).map((item) => {
+                    {filtered.slice(0, 30).map((item) => {
                       const isActive =
                         config.provider === prov &&
                         (config.model === item.id || (!config.model && rawList[0]?.id === item.id));
@@ -716,31 +876,14 @@ export const AiCopilotDrawer: React.FC<AiCopilotDrawerProps> = ({
 
         {processingFiles && (
           <div className="mono" style={{ fontSize: 11, color: '#38BDF8', marginBottom: 6 }}>
-            {t('copilot.processingFiles')}
+            {processingLabel ?? t('copilot.processingFiles')}
           </div>
         )}
 
         <div className="copilot-composer">
           {stagedAttachments.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <div className="attachment-strip" style={{ paddingTop: 0 }}>
-                {stagedAttachments.map((att) => (
-                  <div key={att.id} className="attachment-thumb" title={att.name}>
-                    <img src={att.preview_url} alt={att.name} />
-                    <div className="attachment-thumb-label">{att.name}</div>
-                    <button
-                      type="button"
-                      className="attachment-remove-btn"
-                      onClick={() =>
-                        setStagedAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                      }
-                      aria-label="Remove attachment"
-                    >
-                      <X size={10} />
-                    </button>
-                  </div>
-                ))}
-              </div>
+              {renderAttachmentGroups(stagedAttachments, true, 'staged')}
               <button
                 type="button"
                 className="pill-btn"

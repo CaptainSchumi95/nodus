@@ -1,12 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Bot,
   ChevronDown,
-  Code2,
   Download,
   FilePlus2,
   FolderOpen,
-  GitBranch,
+  GitCompare,
   LayoutTemplate,
   Plus,
   Radar,
@@ -14,11 +12,12 @@ import {
   Search,
   Settings,
   Share,
+  X,
 } from 'lucide-react';
 import nodusMarkUrl from '../assets/nodus-mark.svg';
 import { useI18n } from '../i18n';
 import { APP_STAGE } from '../settings/types';
-import type { Diagram, GitStatusReport, UpdateStatus, ViewMode } from '../types/nodus';
+import type { Diagram, UpdateStatus, ViewMode } from '../types/nodus';
 
 export interface RecentWorkspace {
   name: string;
@@ -30,12 +29,7 @@ interface TopBarProps {
   diagrams: Diagram[];
   activeDiagramId: string | null;
   viewMode: ViewMode;
-  dslSplit: boolean;
-  canDslSplit: boolean;
   zoom: number;
-  mcpPort: number;
-  gitStatus: GitStatusReport | null;
-  copilotOpen: boolean;
   recentWorkspaces: RecentWorkspace[];
   updateStatus: UpdateStatus;
   onSelectDiagram: (id: string) => void;
@@ -46,13 +40,9 @@ interface TopBarProps {
   onOpenRecentWorkspace: (path: string) => void;
   onResetShowcase: () => void;
   onOpenNewDiagram: () => void;
-  onToggleDslSplit: () => void;
   onZoomFit: () => void;
   onOpenCommandPalette: () => void;
-  onToggleCopilot: () => void;
   onOpenExport: () => void;
-  onOpenGitModal: () => void;
-  onOpenMcpPopover: () => void;
   onOpenSettings: () => void;
   onOpenUpdateModal: () => void;
 }
@@ -62,12 +52,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   diagrams,
   activeDiagramId,
   viewMode,
-  dslSplit,
-  canDslSplit,
   zoom,
-  mcpPort,
-  gitStatus,
-  copilotOpen,
   recentWorkspaces,
   updateStatus,
   onSelectDiagram,
@@ -78,13 +63,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenRecentWorkspace,
   onResetShowcase,
   onOpenNewDiagram,
-  onToggleDslSplit,
   onZoomFit,
   onOpenCommandPalette,
-  onToggleCopilot,
   onOpenExport,
-  onOpenGitModal,
-  onOpenMcpPopover,
   onOpenSettings,
   onOpenUpdateModal,
 }) => {
@@ -171,22 +152,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             {d.name.toUpperCase()}
           </button>
         ))}
-
-        <button
-          type="button"
-          className={`tab-btn ${viewMode === 'xray' ? 'active' : ''}`}
-          onClick={() => onSelectMode(viewMode === 'xray' ? 'diagram' : 'xray')}
-        >
-          XRAY_MAP
-        </button>
-
-        <button
-          type="button"
-          className={`tab-btn ${viewMode === 'git_diff' ? 'active' : ''}`}
-          onClick={() => onSelectMode(viewMode === 'git_diff' ? 'diagram' : 'git_diff')}
-        >
-          GIT_DIFF
-        </button>
 
         <button
           type="button"
@@ -334,32 +299,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        <button type="button" className="pill-btn" onClick={onOpenMcpPopover} title={t('topbar.mcpTitle')}>
-          <span className="dot-live" />
-          <span className="mono">MCP :{mcpPort}</span>
-        </button>
-
-        <button type="button" className="pill-btn" onClick={onOpenGitModal} title={t('topbar.gitTitle')}>
-          <GitBranch size={12} />
-          <span className="mono">
-            {gitStatus?.initialized ? gitStatus.branch : t('topbar.gitInit')}
-            {gitStatus && gitStatus.dirty_count > 0 ? ` +${gitStatus.dirty_count}` : ''}
-          </span>
-          <span style={{ color: 'var(--accent-cobalt)', marginLeft: 2 }}>{t('topbar.gitPush')}</span>
-        </button>
-
-        {canDslSplit && (
-          <button
-            type="button"
-            className={`pill-btn ${dslSplit ? 'active-cobalt' : ''}`}
-            onClick={onToggleDslSplit}
-            title={t('topbar.dslSplitTitle')}
-          >
-            <Code2 size={12} />
-            <span>{t('topbar.dslSplit')}</span>
-          </button>
-        )}
-
         {viewMode === 'xray' && (
           <button
             type="button"
@@ -368,6 +307,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Radar size={12} />
             <span>{t('topbar.xrayActive')}</span>
+            <X size={11} />
+          </button>
+        )}
+
+        {viewMode === 'git_diff' && (
+          <button
+            type="button"
+            className="pill-btn active-amber"
+            onClick={() => onSelectMode('diagram')}
+          >
+            <GitCompare size={12} />
+            <span>{t('topbar.gitDiffActive')}</span>
+            <X size={11} />
           </button>
         )}
 
@@ -378,25 +330,6 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button type="button" className="pill-btn" onClick={onOpenCommandPalette}>
           <Search size={11} />
           <span>CMD+K</span>
-        </button>
-
-        <button
-          type="button"
-          className={`pill-btn ${copilotOpen ? 'active-cyan' : ''}`}
-          onClick={onToggleCopilot}
-          title={t('topbar.copilotTitle')}
-        >
-          <Bot size={12} />
-          <span>{t('topbar.ai')}</span>
-        </button>
-
-        <button
-          type="button"
-          className="pill-btn"
-          onClick={onOpenSettings}
-          title={t('topbar.openSettings')}
-        >
-          <Settings size={13} />
         </button>
 
         <button type="button" className="pill-btn primary" onClick={onOpenExport}>

@@ -24,9 +24,14 @@ import type {
 } from '../types/nodus';
 import { RelationGlyph } from './RelationGlyph';
 
+export type InspectorTab = 'element' | 'notes' | 'links' | 'audit';
+
 interface InspectorProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
+  activeTab?: InspectorTab;
+  onChangeTab?: (tab: InspectorTab) => void;
+  hideCollapsedBar?: boolean;
   project: Project;
   diagram: Diagram | null;
   selectedNodeIds: string[];
@@ -44,6 +49,9 @@ interface InspectorProps {
 export const Inspector: React.FC<InspectorProps> = ({
   collapsed,
   onToggleCollapse,
+  activeTab,
+  onChangeTab,
+  hideCollapsedBar = false,
   project,
   diagram,
   selectedNodeIds,
@@ -58,13 +66,19 @@ export const Inspector: React.FC<InspectorProps> = ({
   onNewDiagram,
 }) => {
   const { locale, t } = useI18n();
-  const [tab, setTab] = useState<'element' | 'notes' | 'links' | 'audit'>('element');
+  const [internalTab, setInternalTab] = useState<InspectorTab>('element');
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: InspectorTab) => {
+    if (onChangeTab) onChangeTab(next);
+    else setInternalTab(next);
+  };
   const [newMemberSig, setNewMemberSig] = useState('');
   const [newLiteral, setNewLiteral] = useState('');
   const [linkTargetId, setLinkTargetId] = useState('');
   const [linkKind, setLinkKind] = useState<RelationKind>('dependency');
 
   if (collapsed) {
+    if (hideCollapsedBar) return null;
     return (
       <div className="side-panel-collapsed" style={{ borderLeft: '1px solid var(--border-subtle)' }}>
         <button type="button" className="dock-btn" onClick={onToggleCollapse} title={t('inspector.expand')}>

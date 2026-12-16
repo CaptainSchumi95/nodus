@@ -344,6 +344,7 @@ export interface CopilotAttachmentPayload {
   mime_type: string;
   data_base64: string;
   extracted_text?: string;
+  image_detail?: 'high' | 'low' | 'auto';
 }
 
 export interface CopilotUiAttachment extends CopilotAttachmentPayload {
@@ -354,6 +355,9 @@ export interface CopilotUiAttachment extends CopilotAttachmentPayload {
   total_pages?: number;
   width?: number;
   height?: number;
+  group_id?: string;
+  source_name?: string;
+  is_diagram_page?: boolean;
 }
 
 export interface CopilotMessage {

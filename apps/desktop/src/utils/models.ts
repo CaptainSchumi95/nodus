@@ -187,9 +187,9 @@ export function formatModelDisplayName(
 }
 
 /**
- * Strips UI error bubbles, retains base64 payloads only for the 2 most recent
- * attachment turns, and merges consecutive user messages so strict APIs
- * (Claude/Gemini) always see clean alternating roles.
+ * Strips UI error bubbles, retains image binaries on the latest attachment turn
+ * (and prior turns while total image count <= 30), and merges consecutive user
+ * messages so strict APIs (Claude/Gemini) always see clean alternating roles.
  */
 export function buildCleanWireMessages(messages: CopilotMessage[]): CopilotWireMessage[] {
   const clean = messages.filter((m) => !m.is_error);
@@ -197,7 +197,18 @@ export function buildCleanWireMessages(messages: CopilotMessage[]): CopilotWireM
   const attIndices = clean
     .map((m, idx) => (m.role === 'user' && m.attachments && m.attachments.length > 0 ? idx : -1))
     .filter((idx) => idx >= 0);
-  const keepFullSet = new Set(attIndices.slice(-2));
+
+  const keepFullSet = new Set<number>();
+  let cumulativeImages = 0;
+  for (let i = attIndices.length - 1; i >= 0; i--) {
+    const turnIdx = attIndices[i]!;
+    const turnImgCount =
+      clean[turnIdx]?.attachments?.filter((a) => Boolean(a.data_base64.trim())).length ?? 0;
+    if (cumulativeImages === 0 || cumulativeImages + turnImgCount <= 30) {
+      keepFullSet.add(turnIdx);
+      cumulativeImages += turnImgCount;
+    }
+  }
 
   const wire: CopilotWireMessage[] = [];
 
@@ -213,10 +224,18 @@ export function buildCleanWireMessages(messages: CopilotMessage[]): CopilotWireM
           mime_type: att.mime_type,
           data_base64: att.data_base64,
           extracted_text: att.extracted_text,
+          image_detail: att.image_detail,
         }));
       } else {
-        const names = m.attachments.map((a) => a.name).join(', ');
-        content = `${content}\n[Previously attached: ${names}]`.trim();
+        const groupedNames = Array.from(
+          new Set(m.attachments.map((a) => a.source_name || a.name)),
+        );
+        const extractedParts = m.attachments
+          .map((a) => a.extracted_text?.trim())
+          .filter((s): s is string => Boolean(s))
+          .slice(0, 6);
+        const summaryHeader = `[Previously attached: ${groupedNames.join(', ')} (${m.attachments.length} item(s))]`;
+        content = [content, summaryHeader, ...extractedParts].filter(Boolean).join('\n\n');
       }
     }
 

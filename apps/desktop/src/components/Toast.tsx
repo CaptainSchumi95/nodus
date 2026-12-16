@@ -19,13 +19,16 @@ export const ToastStack: React.FC<ToastProps> = ({ items, onDismiss }) => {
     <div
       style={{
         position: 'fixed',
-        right: 18,
-        bottom: 'calc(18px + 56px * var(--ui-scale, 1))',
+        top: 'calc(48px * var(--ui-scale, 1))',
+        left: '50%',
+        transform: 'translateX(-50%)',
         display: 'flex',
         flexDirection: 'column',
+        alignItems: 'center',
         gap: 8,
         zIndex: 95,
-        maxWidth: 360,
+        maxWidth: 'min(480px, 90vw)',
+        pointerEvents: 'none',
       }}
     >
       {items.map((t) => {
@@ -40,6 +43,7 @@ export const ToastStack: React.FC<ToastProps> = ({ items, onDismiss }) => {
             key={t.id}
             className="toast-item ui-scaled"
             style={{
+              pointerEvents: 'auto',
               padding: '8px 10px',
               borderRadius: 8,
               background: 'rgba(17, 20, 28, 0.96)',

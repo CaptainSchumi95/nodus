@@ -1,10 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Bot,
   Code2,
   FilePlus2,
+  Folder,
+  GitBranch,
+  GitCompare,
+  Layers,
   LayoutGrid,
   LayoutTemplate,
+  Maximize2,
   Pencil,
+  Radar,
+  Server,
+  Settings,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -40,6 +51,7 @@ import type {
   VisualDiffReport,
   XRayImpact,
 } from '../types/nodus';
+import { ActivityRail } from './ActivityRail';
 import { AiCopilotDrawer } from './AiCopilotDrawer';
 import { buildCleanWireMessages, isProviderConnected } from '../utils/models';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
@@ -47,7 +59,7 @@ import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ExportModal } from './ExportModal';
 import { FloatingDock } from './FloatingDock';
 import { GitModal } from './GitModal';
-import { Inspector } from './Inspector';
+import { Inspector, type InspectorTab } from './Inspector';
 import { LiveDslPane } from './LiveDslPane';
 import { McpPopover } from './McpPopover';
 import { Minimap } from './Minimap';
@@ -57,7 +69,7 @@ import { SettingsModal } from './SettingsModal';
 import { ToastStack, type ToastMessage } from './Toast';
 import { TopBar, type RecentWorkspace } from './TopBar';
 import { UpdateModal } from './UpdateModal';
-import { WorkspaceExplorer } from './WorkspaceExplorer';
+import { WorkspaceExplorer, type ExplorerTab } from './WorkspaceExplorer';
 import { XRayQuickFixOverlay } from './XRayQuickFixOverlay';
 import { ZenOverlay } from './ZenOverlay';
 
@@ -140,7 +152,9 @@ export const App: React.FC = () => {
   const [dslError, setDslError] = useState<string | null>(null);
 
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
+  const [explorerTab, setExplorerTab] = useState<ExplorerTab>('model');
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('element');
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotConfig, setCopilotConfig] = useState<CopilotConfig>(loadCopilotConfig);
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
@@ -896,6 +910,8 @@ export const App: React.FC = () => {
           signature: sig,
         });
         setSelectedNodeIds([node.id]);
+        setCopilotOpen(false);
+        setInspectorTab('element');
         setInspectorCollapsed(false);
         setActiveTool('select');
         return;
@@ -2428,6 +2444,22 @@ export const App: React.FC = () => {
     }
   };
 
+  const dirtyCount = snapshot.git_status?.dirty_count ?? 0;
+  const gitBranchLabel = snapshot.git_status?.initialized
+    ? snapshot.git_status.branch
+    : t('topbar.gitInit');
+  const aiConnected = isProviderConnected(copilotConfig.provider, authStatus);
+  const hasDiagErrors = diagnostics.some((d) => d.severity === 'error');
+  const modelActive = !explorerCollapsed && viewMode !== 'git_diff' && explorerTab === 'model';
+  const filesActive = !explorerCollapsed && viewMode !== 'git_diff' && explorerTab === 'files';
+  const auditActive =
+    !copilotOpen && !inspectorCollapsed && viewMode !== 'git_diff' && inspectorTab === 'audit';
+  const inspectorActive =
+    !copilotOpen &&
+    !inspectorCollapsed &&
+    (viewMode === 'git_diff' || inspectorTab !== 'audit');
+  const formatCount = (n: number) => (n > 99 ? '99+' : String(n));
+
   return (
     <div className="nodus-shell">
       {!zenMode && (
@@ -2436,12 +2468,7 @@ export const App: React.FC = () => {
           diagrams={diagrams}
           activeDiagramId={activeDiagram?.id ?? null}
           viewMode={viewMode}
-          dslSplit={dslSplit}
-          canDslSplit={canDslSplit}
           zoom={activeCamera.zoom}
-          mcpPort={snapshot.mcp_port}
-          gitStatus={snapshot.git_status}
-          copilotOpen={copilotOpen}
           recentWorkspaces={recentWorkspaces}
           updateStatus={updateStatus}
           onSelectDiagram={handleSelectDiagram}
@@ -2461,13 +2488,9 @@ export const App: React.FC = () => {
           }}
           onResetShowcase={() => void handleResetShowcase()}
           onOpenNewDiagram={() => openWizardForKind('class')}
-          onToggleDslSplit={() => setDslSplit((s) => !s)}
           onZoomFit={() => engineRef.current?.fitToView()}
           onOpenCommandPalette={() => setPaletteOpen(true)}
-          onToggleCopilot={() => setCopilotOpen((o) => !o)}
           onOpenExport={() => setExportOpen(true)}
-          onOpenGitModal={() => setGitModalOpen(true)}
-          onOpenMcpPopover={() => setMcpOpen(true)}
           onOpenSettings={() => openSettings('general')}
           onOpenUpdateModal={() => setUpdateModalOpen(true)}
         />
@@ -2475,9 +2498,120 @@ export const App: React.FC = () => {
 
       <div className="workspace-body">
         {!zenMode && (
+          <ActivityRail
+            side="left"
+            ariaLabel={t('rail.leftAria')}
+            topItems={[
+              {
+                id: 'model',
+                icon: <Layers size={17} />,
+                label: t('rail.model'),
+                active: modelActive,
+                onClick: () => {
+                  if (modelActive) {
+                    setExplorerCollapsed(true);
+                  } else {
+                    if (viewMode === 'git_diff') setViewMode('diagram');
+                    setExplorerTab('model');
+                    setExplorerCollapsed(false);
+                  }
+                },
+              },
+              {
+                id: 'files',
+                icon: <Folder size={17} />,
+                label: t('rail.files'),
+                active: filesActive,
+                onClick: () => {
+                  if (filesActive) {
+                    setExplorerCollapsed(true);
+                  } else {
+                    if (viewMode === 'git_diff') setViewMode('diagram');
+                    setExplorerTab('files');
+                    setExplorerCollapsed(false);
+                  }
+                },
+              },
+              {
+                id: 'dsl',
+                icon: <Code2 size={17} />,
+                label: canDslSplit ? t('rail.dsl') : t('rail.dslUnsupported'),
+                active: dslSplit && canDslSplit,
+                disabled: !canDslSplit,
+                onClick: () => setDslSplit((s) => !s),
+              },
+              {
+                id: 'xray',
+                icon: <Radar size={17} />,
+                label: t('rail.xray'),
+                active: viewMode === 'xray',
+                accent: 'cyan',
+                dividerBefore: true,
+                onClick: () => setViewMode((m) => (m === 'xray' ? 'diagram' : 'xray')),
+              },
+              {
+                id: 'git_diff',
+                icon: <GitCompare size={17} />,
+                label: t('rail.gitDiff'),
+                active: viewMode === 'git_diff',
+                accent: 'amber',
+                onClick: () => {
+                  if (viewMode === 'git_diff') {
+                    setViewMode('diagram');
+                  } else {
+                    setViewMode('git_diff');
+                    setExplorerCollapsed(false);
+                  }
+                },
+              },
+            ]}
+            bottomItems={[
+              {
+                id: 'git',
+                icon: <GitBranch size={16} />,
+                label: t('rail.git', { branch: gitBranchLabel }),
+                badge: dirtyCount > 0 ? formatCount(dirtyCount) : undefined,
+                badgeTone: 'amber',
+                onClick: () => setGitModalOpen(true),
+              },
+              {
+                id: 'mcp',
+                icon: <Server size={16} />,
+                label: t('rail.mcp', { port: snapshot.mcp_port }),
+                dot: 'emerald',
+                onClick: () => setMcpOpen(true),
+              },
+              {
+                id: 'settings',
+                icon: <Settings size={16} />,
+                label: t('topbar.openSettings'),
+                onClick: () => openSettings('general'),
+              },
+            ]}
+            footer={
+              <button
+                type="button"
+                className="rail-version"
+                onClick={() =>
+                  updateStatus.state === 'available'
+                    ? setUpdateModalOpen(true)
+                    : openSettings('about')
+                }
+                title={`Nodus v${APP_VERSION}`}
+              >
+                v{APP_VERSION}
+              </button>
+            }
+          />
+        )}
+
+        {!zenMode && (
           <WorkspaceExplorer
             collapsed={explorerCollapsed}
             onToggleCollapse={() => setExplorerCollapsed((c) => !c)}
+            activeTab={explorerTab}
+            onChangeTab={setExplorerTab}
+            hideCollapsedBar
             project={snapshot.project}
             activeDiagram={activeDiagram}
             workspaceDir={snapshot.workspace_dir}
@@ -2790,7 +2924,10 @@ export const App: React.FC = () => {
           (copilotOpen ? (
             <AiCopilotDrawer
               open={copilotOpen}
-              onClose={() => setCopilotOpen(false)}
+              onClose={() => {
+                setCopilotOpen(false);
+                setInspectorCollapsed(true);
+              }}
               config={copilotConfig}
               authStatus={authStatus}
               authBusy={authBusy}
@@ -2818,6 +2955,9 @@ export const App: React.FC = () => {
             <Inspector
               collapsed={inspectorCollapsed}
               onToggleCollapse={() => setInspectorCollapsed((c) => !c)}
+              activeTab={inspectorTab}
+              onChangeTab={setInspectorTab}
+              hideCollapsedBar
               project={snapshot.project}
               diagram={activeDiagram}
               selectedNodeIds={selectedNodeIds}
@@ -2850,6 +2990,75 @@ export const App: React.FC = () => {
               onNewDiagram={() => openWizardForKind('class')}
             />
           ))}
+
+        {!zenMode && (
+          <ActivityRail
+            side="right"
+            ariaLabel={t('rail.rightAria')}
+            topItems={[
+              {
+                id: 'inspector',
+                icon: <SlidersHorizontal size={16} />,
+                label: t('rail.inspector'),
+                active: inspectorActive,
+                onClick: () => {
+                  if (inspectorActive) {
+                    setInspectorCollapsed(true);
+                  } else {
+                    setCopilotOpen(false);
+                    setInspectorCollapsed(false);
+                    if (inspectorTab === 'audit') setInspectorTab('element');
+                  }
+                },
+              },
+              {
+                id: 'ai',
+                icon: <Bot size={17} />,
+                label: t('topbar.copilotTitle'),
+                active: copilotOpen,
+                accent: 'cyan',
+                dot: aiConnected ? 'emerald' : 'amber',
+                dividerBefore: true,
+                onClick: () => {
+                  if (copilotOpen) {
+                    setCopilotOpen(false);
+                    setInspectorCollapsed(true);
+                  } else {
+                    setCopilotOpen(true);
+                  }
+                },
+              },
+              {
+                id: 'audit',
+                icon: <AlertTriangle size={16} />,
+                label: t('rail.audit'),
+                active: auditActive,
+                accent: 'amber',
+                badge: diagnostics.length > 0 ? formatCount(diagnostics.length) : undefined,
+                badgeTone: hasDiagErrors ? 'coral' : 'amber',
+                dividerBefore: true,
+                onClick: () => {
+                  if (auditActive) {
+                    setInspectorCollapsed(true);
+                  } else {
+                    if (viewMode === 'git_diff') setViewMode('diagram');
+                    setCopilotOpen(false);
+                    setInspectorCollapsed(false);
+                    setInspectorTab('audit');
+                  }
+                },
+              },
+            ]}
+            bottomItems={[
+              {
+                id: 'zen',
+                icon: <Maximize2 size={15} />,
+                label: t('rail.zen'),
+                onClick: toggleZenMode,
+              },
+            ]}
+          />
+        )}
       </div>
 
       {zenMode && (

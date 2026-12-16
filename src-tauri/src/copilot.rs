@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use nodus_core::command::ActorTag;
 use nodus_mcp::tools::{execute_batch_calls, tool_definitions, ToolCallItem};
@@ -28,6 +28,8 @@ pub struct CopilotAttachment {
     pub data_base64: String,
     #[serde(default)]
     pub extracted_text: Option<String>,
+    #[serde(default)]
+    pub image_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,7 +129,7 @@ fn capitalize_token(tok: &str) -> String {
     }
 }
 
-fn is_chat_capable_openai_id(id: &str) -> bool {
+fn is_chat_capable_openai_id(id: &str, provider: &str) -> bool {
     let l = id.to_ascii_lowercase();
     if l.is_empty() {
         return false;
@@ -151,6 +153,11 @@ fn is_chat_capable_openai_id(id: &str) -> bool {
     if EXCLUDE.iter().any(|bad| l.contains(bad)) {
         return false;
     }
+    // OpenAI /v1/models on a ChatGPT OAuth token returns only the accessible Codex/ChatGPT catalog,
+    // which can include newer model families (e.g. gpt-6.2-sol, sol, luna).
+    if provider == "chatgpt" {
+        return true;
+    }
     l.starts_with("gpt-")
         || l.starts_with("o1")
         || l.starts_with("o3")
@@ -165,6 +172,8 @@ fn is_vision_openai_id(id: &str) -> bool {
         || l.contains("gpt-4.5")
         || l.contains("gpt-5")
         || l.contains("gpt-6")
+        || l.contains("sol")
+        || l.contains("luna")
         || l.starts_with("o1")
         || l.starts_with("o3")
         || l.starts_with("o4")
@@ -224,7 +233,7 @@ pub fn parse_openai_models_response(val: &Value, provider: &str) -> Vec<ModelOpt
             .or_else(|| item["slug"].as_str())
             .map(str::trim)
             .unwrap_or("");
-        if !is_chat_capable_openai_id(id) || !seen.insert(id.to_string()) {
+        if !is_chat_capable_openai_id(id, provider) || !seen.insert(id.to_string()) {
             continue;
         }
         let created = item["created"].as_i64().unwrap_or(0);
@@ -292,21 +301,43 @@ pub fn format_api_error(
     format!("{provider} HTTP {}: {raw_msg}", status.as_u16())
 }
 
-fn is_model_not_found_error(status: reqwest::StatusCode, val: &Value) -> bool {
-    if status.as_u16() != 400 && status.as_u16() != 404 {
-        return false;
+fn parse_json_or_text(raw: &str) -> Value {
+    serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!({ "detail": raw.trim() }))
+}
+
+async fn read_status_and_json(
+    resp: reqwest::Response,
+) -> Result<(reqwest::StatusCode, Value), String> {
+    let status = resp.status();
+    let raw = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Ok((status, parse_json_or_text(&raw)));
     }
+    let val = serde_json::from_str::<Value>(&raw)
+        .map_err(|e| format!("Invalid JSON response (HTTP {}): {e}", status.as_u16()))?;
+    Ok((status, val))
+}
+
+fn is_model_not_found_value(val: &Value) -> bool {
     let code = val["error"]["code"].as_str().unwrap_or("");
     let subreason = val["error"]["subreason"].as_str().unwrap_or("");
     let msg = val["error"]["message"]
         .as_str()
         .or_else(|| val["detail"].as_str())
+        .or_else(|| val["message"].as_str())
         .unwrap_or("")
         .to_ascii_lowercase();
 
     code == "model_not_found"
         || subreason == "model_not_in_accessible_catalog"
         || (msg.contains("model") && (msg.contains("not supported") || msg.contains("not found")))
+}
+
+fn is_model_not_found_error(status: reqwest::StatusCode, val: &Value) -> bool {
+    if status.as_u16() != 400 && status.as_u16() != 404 {
+        return false;
+    }
+    is_model_not_found_value(val)
 }
 
 pub async fn list_provider_models(
@@ -333,8 +364,7 @@ pub async fn list_provider_models(
                 req = req.header("ChatGPT-Account-Id", aid);
             }
             let resp = req.send().await.map_err(|e| format!("ChatGPT models failed: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let (status, val) = read_status_and_json(resp).await?;
             if !status.is_success() {
                 return Err(format_api_error("ChatGPT", "catalog", status, &val));
             }
@@ -355,8 +385,7 @@ pub async fn list_provider_models(
                 .send()
                 .await
                 .map_err(|e| format!("OpenAI models failed: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let (status, val) = read_status_and_json(resp).await?;
             if !status.is_success() {
                 return Err(format_api_error("OpenAI", "catalog", status, &val));
             }
@@ -378,8 +407,7 @@ pub async fn list_provider_models(
                 .send()
                 .await
                 .map_err(|e| format!("OpenRouter models failed: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let (status, val) = read_status_and_json(resp).await?;
             if !status.is_success() {
                 return Err(format_api_error("OpenRouter", "catalog", status, &val));
             }
@@ -459,8 +487,7 @@ pub async fn list_provider_models(
                 .send()
                 .await
                 .map_err(|e| format!("Gemini models failed: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let (status, val) = read_status_and_json(resp).await?;
             if !status.is_success() {
                 return Err(format_api_error("Gemini", "catalog", status, &val));
             }
@@ -512,8 +539,7 @@ pub async fn list_provider_models(
                 .send()
                 .await
                 .map_err(|e| format!("Claude models failed: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let (status, val) = read_status_and_json(resp).await?;
             if !status.is_success() {
                 return Err(format_api_error("Claude", "catalog", status, &val));
             }
@@ -553,8 +579,7 @@ pub async fn list_provider_models(
                 .send()
                 .await
                 .map_err(|e| format!("Ollama unreachable: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let (status, val) = read_status_and_json(resp).await?;
             if !status.is_success() {
                 return Err(format_api_error("Ollama", "tags", status, &val));
             }
@@ -616,6 +641,7 @@ pub fn build_responses_input(messages: &[CopilotMessage]) -> Vec<Value> {
         .map(|m| {
             if m.role == "assistant" {
                 json!({
+                    "type": "message",
                     "role": "assistant",
                     "content": [{ "type": "output_text", "text": m.content }]
                 })
@@ -630,14 +656,20 @@ pub fn build_responses_input(messages: &[CopilotMessage]) -> Vec<Value> {
                 }
                 for att in &m.attachments {
                     if !att.data_base64.trim().is_empty() {
+                        let detail = att
+                            .image_detail
+                            .as_deref()
+                            .filter(|d| matches!(*d, "high" | "low" | "auto"))
+                            .unwrap_or("high");
                         content_blocks.push(json!({
                             "type": "input_image",
                             "image_url": format!("data:{};base64,{}", att.mime_type, att.data_base64),
-                            "detail": "high"
+                            "detail": detail
                         }));
                     }
                 }
                 json!({
+                    "type": "message",
                     "role": "user",
                     "content": content_blocks
                 })
@@ -698,7 +730,8 @@ pub async fn run_copilot_chat(
     };
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -924,8 +957,7 @@ async fn run_gemini(
             .send()
             .await
             .map_err(|e| format!("Gemini request failed: {e}"))?;
-        let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let (status, val) = read_status_and_json(resp).await?;
         if !status.is_success() {
             return Err(format_api_error("Gemini", model, status, &val));
         }
@@ -1059,8 +1091,7 @@ async fn run_claude(
             .send()
             .await
             .map_err(|e| format!("Claude request failed: {e}"))?;
-        let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let (status, val) = read_status_and_json(resp).await?;
         if !status.is_success() {
             return Err(format_api_error("Claude", model, status, &val));
         }
@@ -1206,8 +1237,7 @@ async fn run_openai_compatible(
             .send()
             .await
             .map_err(|e| format!("{provider_label} request failed: {e}"))?;
-        let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let (status, val) = read_status_and_json(resp).await?;
         if !status.is_success() {
             return Err(format_api_error(provider_label, model, status, &val));
         }
@@ -1254,6 +1284,195 @@ async fn run_openai_compatible(
     })
 }
 
+#[derive(Default)]
+struct ResponsesSseParser {
+    byte_buf: Vec<u8>,
+    completed_response: Option<Value>,
+    done_items: Vec<Value>,
+    streamed_text: String,
+    pending_calls: BTreeMap<String, (String, String, String)>,
+    call_order: Vec<String>,
+}
+
+impl ResponsesSseParser {
+    fn feed(&mut self, bytes: &[u8]) -> std::result::Result<(), (bool, Value)> {
+        self.byte_buf.extend_from_slice(bytes);
+        while let Some((idx, sep_len)) = find_sse_boundary(&self.byte_buf) {
+            let block: Vec<u8> = self.byte_buf.drain(..idx).collect();
+            self.byte_buf.drain(..sep_len);
+            let text = String::from_utf8_lossy(&block);
+            self.process_event_block(&text)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::result::Result<Value, (bool, Value)> {
+        if !self.byte_buf.is_empty() {
+            let text = String::from_utf8_lossy(&self.byte_buf).into_owned();
+            self.byte_buf.clear();
+            self.process_event_block(&text)?;
+        }
+
+        if let Some(resp) = self.completed_response {
+            let has_output = resp["output"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty());
+            let has_text = resp["output_text"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+            if has_output || (has_text && self.done_items.is_empty()) {
+                return Ok(resp);
+            }
+        }
+
+        if !self.done_items.is_empty() {
+            return Ok(json!({ "output": self.done_items }));
+        }
+
+        let mut synthesized = Vec::new();
+        for key in self.call_order {
+            if let Some((call_id, name, args)) = self.pending_calls.get(&key) {
+                synthesized.push(json!({
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": name,
+                    "arguments": if args.is_empty() { "{}" } else { args.as_str() }
+                }));
+            }
+        }
+        if !self.streamed_text.is_empty() {
+            synthesized.push(json!({
+                "type": "message",
+                "content": [{ "type": "output_text", "text": self.streamed_text }]
+            }));
+        }
+
+        Ok(json!({ "output": synthesized }))
+    }
+
+    fn process_event_block(&mut self, block: &str) -> std::result::Result<(), (bool, Value)> {
+        let mut data_lines = Vec::new();
+        for line in block.lines() {
+            let clean = line.trim_end_matches('\r');
+            if let Some(rest) = clean.strip_prefix("data:") {
+                data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+        }
+        if data_lines.is_empty() {
+            return Ok(());
+        }
+        let payload = data_lines.join("\n");
+        let trimmed = payload.trim();
+        if trimmed.is_empty() || trimmed == "[DONE]" {
+            return Ok(());
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+            return Ok(());
+        };
+
+        match ev["type"].as_str() {
+            Some("response.completed") => {
+                if ev.get("response").is_some_and(|v| !v.is_null()) {
+                    self.completed_response = Some(ev["response"].clone());
+                }
+            }
+            Some("response.failed") => {
+                let err_val = if ev["response"]["error"].is_object() {
+                    json!({ "error": ev["response"]["error"] })
+                } else if ev.get("error").is_some_and(|v| !v.is_null()) {
+                    ev.clone()
+                } else {
+                    ev["response"].clone()
+                };
+                return Err((is_model_not_found_value(&err_val), err_val));
+            }
+            Some("error") => {
+                let err_val = if ev.get("error").is_some_and(|v| v.is_object()) {
+                    ev.clone()
+                } else {
+                    json!({ "error": ev })
+                };
+                return Err((is_model_not_found_value(&err_val), err_val));
+            }
+            Some("response.output_item.done") => {
+                if let Some(item) = ev.get("item").filter(|v| v.is_object()) {
+                    self.done_items.push(item.clone());
+                }
+            }
+            Some("response.output_item.added") => {
+                if let Some(item) = ev.get("item").filter(|v| v["type"].as_str() == Some("function_call")) {
+                    let key = item["id"]
+                        .as_str()
+                        .or_else(|| item["call_id"].as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let call_id = item["call_id"]
+                        .as_str()
+                        .or_else(|| item["id"].as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let name = item["name"].as_str().unwrap_or("").to_string();
+                    let args = item["arguments"].as_str().unwrap_or("").to_string();
+                    if !key.is_empty() {
+                        if !self.pending_calls.contains_key(&key) {
+                            self.call_order.push(key.clone());
+                        }
+                        self.pending_calls.insert(key, (call_id, name, args));
+                    }
+                }
+            }
+            Some("response.function_call_arguments.delta") => {
+                let key = ev["item_id"].as_str().unwrap_or("");
+                let delta = ev["delta"].as_str().unwrap_or("");
+                if let Some(entry) = self.pending_calls.get_mut(key) {
+                    entry.2.push_str(delta);
+                }
+            }
+            Some("response.function_call_arguments.done") => {
+                let key = ev["item_id"].as_str().unwrap_or("");
+                let args = ev["arguments"].as_str().unwrap_or("");
+                if let Some(entry) = self.pending_calls.get_mut(key) {
+                    entry.2 = args.to_string();
+                }
+            }
+            Some("response.output_text.delta") => {
+                if let Some(delta) = ev["delta"].as_str() {
+                    self.streamed_text.push_str(delta);
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+}
+
+fn find_sse_boundary(buf: &[u8]) -> Option<(usize, usize)> {
+    let mut i = 0usize;
+    while i + 1 < buf.len() {
+        if i + 3 < buf.len()
+            && buf[i] == b'\r'
+            && buf[i + 1] == b'\n'
+            && buf[i + 2] == b'\r'
+            && buf[i + 3] == b'\n'
+        {
+            return Some((i, 4));
+        }
+        if buf[i] == b'\n' && buf[i + 1] == b'\n' {
+            return Some((i, 2));
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+pub fn parse_responses_sse_bytes(raw: &[u8]) -> std::result::Result<Value, (bool, Value)> {
+    let mut parser = ResponsesSseParser::default();
+    parser.feed(raw)?;
+    parser.finish()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_openai_responses(
     client: &reqwest::Client,
@@ -1293,24 +1512,62 @@ async fn run_openai_responses(
             "model": model,
             "instructions": system_prompt,
             "store": false,
+            "stream": true,
             "input": input_items,
             "tools": resp_tools
         });
-        let mut req = client.post(&url).bearer_auth(access_token.trim());
+        let mut req = client
+            .post(&url)
+            .bearer_auth(access_token.trim())
+            .header("Accept", "text/event-stream");
         if let Some(aid) = account_id.filter(|s| !s.trim().is_empty()) {
             req = req.header("ChatGPT-Account-Id", aid);
         }
-        let resp = req
+        let mut resp = req
             .json(&body)
             .send()
             .await
             .map_err(|e| (false, format!("ChatGPT request failed: {e}")))?;
         let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| (false, e.to_string()))?;
         if !status.is_success() {
+            let raw_err = resp.text().await.unwrap_or_default();
+            let val = parse_json_or_text(&raw_err);
             let can_retry = turn == 0 && is_model_not_found_error(status, &val);
             return Err((can_retry, format_api_error("ChatGPT", model, status, &val)));
         }
+
+        let mut parser = ResponsesSseParser::default();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| (false, format!("ChatGPT stream error: {e}")))?
+        {
+            if let Err((is_model_err, err_val)) = parser.feed(&chunk) {
+                let st = if is_model_err {
+                    reqwest::StatusCode::BAD_REQUEST
+                } else {
+                    status
+                };
+                return Err((
+                    turn == 0 && is_model_err,
+                    format_api_error("ChatGPT", model, st, &err_val),
+                ));
+            }
+        }
+        let val = match parser.finish() {
+            Ok(v) => v,
+            Err((is_model_err, err_val)) => {
+                let st = if is_model_err {
+                    reqwest::StatusCode::BAD_REQUEST
+                } else {
+                    status
+                };
+                return Err((
+                    turn == 0 && is_model_err,
+                    format_api_error("ChatGPT", model, st, &err_val),
+                ));
+            }
+        };
 
         let output_arr = val["output"].as_array().cloned().unwrap_or_default();
         let mut call_ids = Vec::new();
@@ -1364,6 +1621,7 @@ async fn run_openai_responses(
 
         if !text_parts.is_empty() {
             input_items.push(json!({
+                "type": "message",
                 "role": "assistant",
                 "content": [{ "type": "output_text", "text": text_parts.join("\n") }]
             }));
@@ -1467,8 +1725,7 @@ async fn run_ollama(
             .send()
             .await
             .map_err(|e| format!("Ollama request failed: {e}"))?;
-        let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let (status, val) = read_status_and_json(resp).await?;
         if !status.is_success() {
             return Err(format_api_error("Ollama", model, status, &val));
         }
@@ -1623,6 +1880,7 @@ mod tests {
                     mime_type: "image/png".to_string(),
                     data_base64: "AAAA".to_string(),
                     extracted_text: Some("Schválenie objednávky".to_string()),
+                    image_detail: Some("high".to_string()),
                 }],
             },
             CopilotMessage {
@@ -1639,6 +1897,7 @@ mod tests {
 
         let items = build_responses_input(&msgs);
         assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], "message");
         assert_eq!(items[0]["role"], "user");
         assert_eq!(items[0]["content"][0]["type"], "input_text");
         assert_eq!(items[0]["content"][1]["type"], "input_image");
@@ -1646,7 +1905,52 @@ mod tests {
             items[0]["content"][1]["image_url"],
             "data:image/png;base64,AAAA"
         );
+        assert_eq!(items[1]["type"], "message");
         assert_eq!(items[1]["role"], "assistant");
         assert_eq!(items[1]["content"][0]["type"], "output_text");
+    }
+
+    #[test]
+    fn sse_parser_handles_split_utf8_text_deltas_and_function_calls() {
+        let ev1 = r#"event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"Schválenie "}
+
+"#
+        .as_bytes();
+        let ev2 = br#"event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"create_diagram","arguments":"{\"name\":\"Hotel\",\"kind\":\"bpmn\"}"}}
+
+data: {"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"call_1","name":"create_diagram","arguments":"{\"name\":\"Hotel\",\"kind\":\"bpmn\"}"}]}}
+
+"#;
+
+        let mut parser = ResponsesSseParser::default();
+        // Split right in the middle of the multi-byte 'á' inside ev1!
+        let split_at = ev1
+            .windows(2)
+            .position(|w| w == "á".as_bytes())
+            .expect("utf8 á")
+            + 1;
+        parser.feed(&ev1[..split_at]).unwrap();
+        parser.feed(&ev1[split_at..]).unwrap();
+        parser.feed(ev2).unwrap();
+        let out = parser.finish().unwrap();
+        assert_eq!(out["output"][0]["type"], "function_call");
+        assert_eq!(out["output"][0]["name"], "create_diagram");
+
+        // Text-only delta fallback (no response.completed)
+        let text_only = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hotovo \xC5\xA1\"}\n\ndata: [DONE]\n\n";
+        let txt_out = parse_responses_sse_bytes(text_only).unwrap();
+        assert_eq!(txt_out["output"][0]["content"][0]["text"], "Hotovo š");
+    }
+
+    #[test]
+    fn sse_parser_handles_response_failed_event() {
+        let failed = br#"data: {"type":"response.failed","response":{"error":{"code":"model_not_found","message":"bad model","subreason":"model_not_in_accessible_catalog"}}}
+
+"#;
+        let err = parse_responses_sse_bytes(failed).unwrap_err();
+        assert!(err.0);
+        assert_eq!(err.1["error"]["code"], "model_not_found");
     }
 }

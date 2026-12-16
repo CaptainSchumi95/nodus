@@ -26,9 +26,14 @@ import type {
   VisualDiffReport,
 } from '../types/nodus';
 
+export type ExplorerTab = 'model' | 'files';
+
 interface WorkspaceExplorerProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
+  activeTab?: ExplorerTab;
+  onChangeTab?: (tab: ExplorerTab) => void;
+  hideCollapsedBar?: boolean;
   project: Project;
   activeDiagram: Diagram | null;
   workspaceDir: string | null;
@@ -57,6 +62,9 @@ interface WorkspaceExplorerProps {
 export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   collapsed,
   onToggleCollapse,
+  activeTab,
+  onChangeTab,
+  hideCollapsedBar = false,
   project,
   activeDiagram,
   workspaceDir,
@@ -82,7 +90,12 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   onDiagramContextMenu,
 }) => {
   const { t } = useI18n();
-  const [tab, setTab] = useState<'model' | 'files'>('model');
+  const [internalTab, setInternalTab] = useState<ExplorerTab>('model');
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: ExplorerTab) => {
+    if (onChangeTab) onChangeTab(next);
+    else setInternalTab(next);
+  };
   const [filter, setFilter] = useState('');
   const [collapsedPkgs, setCollapsedPkgs] = useState<Set<string>>(new Set());
   const [expandedEls, setExpandedEls] = useState<Set<string>>(new Set());
@@ -120,6 +133,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   }, [packages, project.elements, filter]);
 
   if (collapsed) {
+    if (hideCollapsedBar) return null;
     return (
       <div className="side-panel-collapsed" style={{ borderRight: '1px solid var(--border-subtle)' }}>
         <button type="button" className="dock-btn" onClick={onToggleCollapse} title={t('explorer.expand')}>
