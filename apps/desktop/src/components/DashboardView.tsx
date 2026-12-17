@@ -1,17 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Clock,
-  FilePlus2,
+  ChevronRight,
   FolderKanban,
   FolderOpen,
   Layers,
+  LayoutGrid,
+  Plus,
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
+  Terminal,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import nodusMarkUrl from '../assets/nodus-mark.svg';
 import { useI18n } from '../i18n';
@@ -39,10 +41,10 @@ interface DashboardViewProps {
   onOpenUpdateModal: () => void;
 }
 
-type StudioFilter = 'all' | 'modeling' | 'archimate';
+type NavSection = 'all' | 'modeling' | 'archimate' | 'samples';
 
 function formatRelativeTime(ms: number, locale: 'en' | 'sk'): string {
-  if (!ms) return '';
+  if (!ms) return '—';
   const diffSec = Math.max(1, Math.floor((Date.now() - ms) / 1000));
   if (diffSec < 60) return locale === 'sk' ? 'práve teraz' : 'just now';
   const mins = Math.floor(diffSec / 60);
@@ -75,7 +77,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenUpdateModal,
 }) => {
   const { locale, t } = useI18n();
-  const [filter, setFilter] = useState<StudioFilter>('all');
+  const [section, setSection] = useState<NavSection>('all');
   const [query, setQuery] = useState('');
 
   const umlCount = useMemo(
@@ -90,8 +92,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const visibleProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
     return projects.filter((p) => {
-      if (filter === 'modeling' && p.mode === 'archimate') return false;
-      if (filter === 'archimate' && p.mode !== 'archimate') return false;
+      if (section === 'modeling' && p.mode === 'archimate') return false;
+      if (section === 'archimate' && p.mode !== 'archimate') return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -99,206 +101,134 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         p.path.toLowerCase().includes(q)
       );
     });
-  }, [projects, filter, query]);
+  }, [projects, section, query]);
 
-  const normPath = (p: string | null) =>
-    (p ?? '').replace(/\\/g, '/').toLowerCase();
+  const normPath = (p: string | null) => (p ?? '').replace(/\\/g, '/').toLowerCase();
   const activeNorm = normPath(activeWorkspaceDir);
 
+  const sectionTitle =
+    section === 'modeling'
+      ? t('dashboard.umlTitle')
+      : section === 'archimate'
+        ? t('dashboard.archiTitle')
+        : section === 'samples'
+          ? t('dashboard.navSamples')
+          : t('dashboard.navAll');
+
   return (
-    <div className="dashboard-shell">
-      <header className="dashboard-topbar">
-        <div className="dashboard-brand">
+    <div className="ide-home">
+      <aside className="ide-sidebar">
+        <div className="ide-sidebar-brand">
           <img
             src={nodusMarkUrl}
             alt="Nodus"
-            width={24}
-            height={24}
+            width={18}
+            height={18}
             style={{ display: 'block', objectFit: 'contain' }}
           />
-          <span className="dashboard-wordmark">{t('dashboard.studioTitle')}</span>
-          <span className="brand-beta">
-            {APP_STAGE} v{APP_VERSION}
+          <span className="ide-brand-name">NODUS</span>
+          <span className="ide-brand-ver mono">
+            v{APP_VERSION} {APP_STAGE.toLowerCase()}
           </span>
         </div>
 
-        <div className="dashboard-top-actions">
+        <div className="ide-nav">
+          <div className="ide-nav-label">{t('dashboard.navWorkspaces')}</div>
+          <button
+            type="button"
+            className={`ide-nav-item ${section === 'all' ? 'active' : ''}`}
+            onClick={() => setSection('all')}
+          >
+            <LayoutGrid size={14} />
+            <span className="ide-nav-txt">{t('dashboard.navAll')}</span>
+            <span className="ide-nav-count mono">{projects.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`ide-nav-item ${section === 'modeling' ? 'active' : ''}`}
+            onClick={() => setSection('modeling')}
+          >
+            <FolderKanban size={14} />
+            <span className="ide-nav-txt">{t('dashboard.umlTitle')}</span>
+            <span className="ide-nav-count mono">{umlCount}</span>
+          </button>
+          <button
+            type="button"
+            className={`ide-nav-item ${section === 'archimate' ? 'active' : ''}`}
+            onClick={() => setSection('archimate')}
+          >
+            <Layers size={14} />
+            <span className="ide-nav-txt">{t('dashboard.archiTitle')}</span>
+            <span className="ide-nav-count mono">{archiCount}</span>
+          </button>
+
+          <div className="ide-nav-divider" />
+          <div className="ide-nav-label">{t('dashboard.navResources')}</div>
+          <button
+            type="button"
+            className={`ide-nav-item ${section === 'samples' ? 'active' : ''}`}
+            onClick={() => setSection('samples')}
+          >
+            <FolderOpen size={14} />
+            <span className="ide-nav-txt">{t('dashboard.navSamples')}</span>
+          </button>
+        </div>
+
+        <div className="ide-sidebar-footer">
           {updateStatus.state === 'available' && (
             <button
               type="button"
-              className="pill-btn update-ready"
+              className="ide-footer-btn is-update"
               onClick={onOpenUpdateModal}
             >
               <span>{t('update.pillAvailable', { version: updateStatus.version })}</span>
             </button>
           )}
-          <button type="button" className="pill-btn" onClick={onOpenCommandPalette}>
-            <Search size={12} />
-            <span>CMD+K</span>
-          </button>
-          <button type="button" className="pill-btn" onClick={onOpenSettings}>
-            <Settings size={12} />
+          <button type="button" className="ide-footer-btn" onClick={onOpenSettings}>
+            <Settings size={13} />
             <span>{t('topbar.settings')}</span>
           </button>
-          {hasOpenWork && activeProjectName && (
-            <button
-              type="button"
-              className="pill-btn primary"
-              onClick={onResumeStudio}
-              title={t('dashboard.resumeHint')}
-            >
-              <span>{t('dashboard.resume', { name: activeProjectName })}</span>
-              {activeProjectMode && (
-                <span className="mono" style={{ fontSize: 9.5, opacity: 0.85 }}>
-                  · {activeProjectMode === 'archimate' ? 'ARCHI' : 'UML'}
-                </span>
-              )}
-              <ArrowRight size={13} />
-            </button>
-          )}
+          <button type="button" className="ide-footer-btn" onClick={onOpenCommandPalette}>
+            <Terminal size={13} />
+            <span>{t('topbar.cmdPaletteLabel')}</span>
+            <span className="kbd" style={{ marginLeft: 'auto' }}>Ctrl+K</span>
+          </button>
         </div>
-      </header>
+      </aside>
 
-      <div className="dashboard-scroll">
-        <div className="dashboard-container">
-          <div className="dashboard-hero-head">
-            <div>
-              <h1 className="dashboard-h1">{t('dashboard.welcomeHeading')}</h1>
-              <p className="dashboard-sub">{t('dashboard.welcomeSub')}</p>
-            </div>
+      <main className="ide-main">
+        <header className="ide-header">
+          <div className="ide-header-title-wrap">
+            <h1 className="ide-header-title">{sectionTitle}</h1>
+            {section !== 'samples' && (
+              <span className="ide-header-count mono">{visibleProjects.length}</span>
+            )}
           </div>
 
-          <section className="studio-launcher-grid">
-            <div className="studio-card is-uml">
-              <div className="studio-card-top">
-                <div className="studio-icon-badge is-uml">
-                  <FolderKanban size={20} color="#4F8CFF" />
-                </div>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="studio-card-eyebrow">MODELIO-INSPIRED STUDIO</div>
-                  <div className="studio-card-title">{t('dashboard.umlTitle')}</div>
-                </div>
-              </div>
-              <p className="studio-card-desc">{t('dashboard.umlDesc')}</p>
-              <div className="studio-card-chips">
-                <span>Class</span>
-                <span>Use Case</span>
-                <span>Sequence</span>
-                <span>Activity</span>
-                <span>State Machine</span>
-                <span>Component</span>
-                <span>BPMN 2.0</span>
-                <span>Eriksson-Penker</span>
-              </div>
-              <div className="studio-card-actions">
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={() => onCreateProject('modeling')}
-                >
-                  <FilePlus2 size={13} />
-                  <span>{t('dashboard.newUmlProject')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={() => onLoadShowcase('modeling')}
-                >
-                  <Sparkles size={13} color="#4F8CFF" />
-                  <span>{t('dashboard.umlTemplate')}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="studio-card is-archi">
-              <div className="studio-card-top">
-                <div className="studio-icon-badge is-archi">
-                  <Layers size={20} color="#38BDF8" />
-                </div>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="studio-card-eyebrow">ARCHI-INSPIRED STUDIO</div>
-                  <div className="studio-card-title">{t('dashboard.archiTitle')}</div>
-                </div>
-              </div>
-              <p className="studio-card-desc">{t('dashboard.archiDesc')}</p>
-              <div className="studio-card-chips">
-                <span>62 Concepts</span>
-                <span>23 Viewpoints</span>
-                <span>Visualiser</span>
-                <span>Navigator</span>
-                <span>Magic Connector</span>
-                <span>Relation Matrix</span>
-                <span>.archimate XML</span>
-              </div>
-              <div className="studio-card-actions">
-                <button
-                  type="button"
-                  className="pill-btn active-cyan"
-                  onClick={() => onCreateProject('archimate')}
-                >
-                  <FilePlus2 size={13} />
-                  <span>{t('dashboard.newArchiProject')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={onImportArchimate}
-                >
-                  <Upload size={13} color="#34D399" />
-                  <span>{t('dashboard.importArchi')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={() => onLoadShowcase('archimate')}
-                >
-                  <Sparkles size={13} color="#38BDF8" />
-                  <span>{t('dashboard.archiTemplate')}</span>
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="dashboard-library">
-            <div className="dashboard-library-bar">
-              <div className="seg-choice-group">
-                <button
-                  type="button"
-                  className={`seg-choice ${filter === 'all' ? 'active' : ''}`}
-                  onClick={() => setFilter('all')}
-                >
-                  {t('dashboard.filterAll', { count: projects.length })}
-                </button>
-                <button
-                  type="button"
-                  className={`seg-choice ${filter === 'modeling' ? 'active' : ''}`}
-                  onClick={() => setFilter('modeling')}
-                >
-                  {t('dashboard.filterUml', { count: umlCount })}
-                </button>
-                <button
-                  type="button"
-                  className={`seg-choice ${filter === 'archimate' ? 'active' : ''}`}
-                  onClick={() => setFilter('archimate')}
-                >
-                  {t('dashboard.filterArchi', { count: archiCount })}
-                </button>
-              </div>
-
-              <div className="dashboard-library-tools">
-                <div className="dashboard-search-box">
+          <div className="ide-header-actions">
+            {section !== 'samples' && (
+              <>
+                <div className="ide-search">
                   <Search size={12} color="#64748B" />
                   <input
-                    className="dashboard-search-input"
+                    className="ide-search-input"
                     placeholder={t('dashboard.searchPlaceholder')}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
+                  {query && (
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      style={{ width: 18, height: 18 }}
+                      onClick={() => setQuery('')}
+                      title={t('dashboard.clearSearch')}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
                 </div>
-                <button type="button" className="pill-btn" onClick={onOpenFolder}>
-                  <FolderOpen size={12} />
-                  <span>{t('topbar.openFolder')}</span>
-                </button>
+
                 <button
                   type="button"
                   className="dock-btn"
@@ -307,74 +237,271 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 >
                   <RefreshCw size={13} className={loading ? 'spin' : ''} />
                 </button>
+              </>
+            )}
+
+            {section === 'modeling' ? (
+              <button
+                type="button"
+                className="pill-btn primary"
+                onClick={() => onCreateProject('modeling')}
+              >
+                <Plus size={13} />
+                <span>{t('dashboard.newUmlProject')}</span>
+              </button>
+            ) : section === 'archimate' ? (
+              <>
+                <button
+                  type="button"
+                  className="pill-btn active-cyan"
+                  onClick={() => onCreateProject('archimate')}
+                >
+                  <Plus size={13} />
+                  <span>{t('dashboard.newArchiProject')}</span>
+                </button>
+                <button type="button" className="pill-btn" onClick={onImportArchimate}>
+                  <Upload size={12} />
+                  <span>{t('dashboard.importArchi')}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  onClick={() => onCreateProject('modeling')}
+                >
+                  <Plus size={13} />
+                  <span>{t('dashboard.newUmlShort')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => onCreateProject('archimate')}
+                >
+                  <Plus size={13} />
+                  <span>{t('dashboard.newArchiShort')}</span>
+                </button>
+              </>
+            )}
+
+            <button type="button" className="pill-btn" onClick={onOpenFolder}>
+              <FolderOpen size={12} />
+              <span>{t('topbar.openFolder')}</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="ide-content">
+          {hasOpenWork && activeProjectName && (
+            <div
+              className={`ide-session-bar ${activeProjectMode === 'archimate' ? 'is-archi' : 'is-uml'}`}
+            >
+              <div className="ide-session-left">
+                <span className="ide-session-kicker mono">{t('dashboard.activeSession')}</span>
+                <span className="ide-session-name">{activeProjectName}</span>
+                <span className={`studio-badge ${activeProjectMode === 'archimate' ? 'archi' : 'uml'}`}>
+                  {activeProjectMode === 'archimate' ? t('dashboard.archiTag') : t('dashboard.umlTag')}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="pill-btn primary"
+                onClick={onResumeStudio}
+                title={t('dashboard.resumeHint')}
+              >
+                <span>{t('dashboard.continue')}</span>
+                <ArrowRight size={13} />
+              </button>
+            </div>
+          )}
+
+          {section === 'samples' ? (
+            <div className="ide-resource-groups">
+              <section className="ide-group">
+                <div className="ide-group-head">{t('dashboard.samplesHeading')}</div>
+                <div className="ide-table">
+                  <div className="ide-res-row">
+                    <div className="ide-res-info">
+                      <div className="ide-res-title-line">
+                        <span className="ide-res-title">E-Commerce Order Platform</span>
+                        <span className="studio-badge uml">{t('dashboard.umlTag')}</span>
+                      </div>
+                      <div className="ide-res-desc">{t('dashboard.umlDesc')}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => onLoadShowcase('modeling')}
+                    >
+                      <span>{t('dashboard.openSample')}</span>
+                      <ChevronRight size={13} />
+                    </button>
+                  </div>
+
+                  <div className="ide-res-row">
+                    <div className="ide-res-info">
+                      <div className="ide-res-title-line">
+                        <span className="ide-res-title">ArchiBank Digital Platform</span>
+                        <span className="studio-badge archi">{t('dashboard.archiTag')}</span>
+                      </div>
+                      <div className="ide-res-desc">{t('dashboard.archiDesc')}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => onLoadShowcase('archimate')}
+                    >
+                      <span>{t('dashboard.openSample')}</span>
+                      <ChevronRight size={13} />
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section className="ide-group">
+                <div className="ide-group-head">{t('dashboard.importHeading')}</div>
+                <div className="ide-table">
+                  <div className="ide-res-row">
+                    <div className="ide-res-info">
+                      <div className="ide-res-title-line">
+                        <span className="ide-res-title">{t('dashboard.importArchi')}</span>
+                        <span className="studio-badge archi">.archimate / .xml</span>
+                      </div>
+                      <div className="ide-res-desc">{t('archi.modeArchimateDesc')}</div>
+                    </div>
+                    <button type="button" className="pill-btn" onClick={onImportArchimate}>
+                      <Upload size={12} />
+                      <span>{t('dashboard.browseFile')}</span>
+                    </button>
+                  </div>
+
+                  <div className="ide-res-row">
+                    <div className="ide-res-info">
+                      <div className="ide-res-title-line">
+                        <span className="ide-res-title">{t('topbar.openFolder')}</span>
+                        <span className="studio-badge uml">nodus.toml</span>
+                      </div>
+                      <div className="ide-res-desc">{t('dashboard.noDescription')}</div>
+                    </div>
+                    <button type="button" className="pill-btn" onClick={onOpenFolder}>
+                      <FolderOpen size={12} />
+                      <span>{t('dashboard.browseFolder')}</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          ) : visibleProjects.length === 0 ? (
+            <div className="ide-empty">
+              <div className="ide-empty-title">{t('dashboard.emptyTitle')}</div>
+              <div className="ide-empty-desc">{t('dashboard.emptyDesc')}</div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+                {query ? (
+                  <button type="button" className="pill-btn" onClick={() => setQuery('')}>
+                    {t('dashboard.clearSearch')}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={() =>
+                        onCreateProject(section === 'archimate' ? 'archimate' : 'modeling')
+                      }
+                    >
+                      <Plus size={13} />
+                      <span>
+                        {section === 'archimate'
+                          ? t('dashboard.newArchiProject')
+                          : t('dashboard.newUmlProject')}
+                      </span>
+                    </button>
+                    <button type="button" className="pill-btn" onClick={onOpenFolder}>
+                      <FolderOpen size={12} />
+                      <span>{t('topbar.openFolder')}</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
-
-            {visibleProjects.length === 0 ? (
-              <div className="dashboard-empty">
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: '#CBD5E1', marginBottom: 4 }}>
-                  {t('dashboard.emptyTitle')}
-                </div>
-                <div style={{ fontSize: 12, color: '#64748B', maxWidth: 440 }}>
-                  {t('dashboard.emptyDesc')}
-                </div>
+          ) : (
+            <div className="ide-table">
+              <div className="ide-table-head">
+                <div>{t('dashboard.colProject')}</div>
+                <div>{t('dashboard.colStudio')}</div>
+                <div>{t('dashboard.colContent')}</div>
+                <div>{t('dashboard.colModified')}</div>
+                <div />
               </div>
-            ) : (
-              <div className="project-grid">
-                {visibleProjects.map((proj) => {
-                  const isActive = activeNorm && activeNorm === normPath(proj.path);
-                  const isArchi = proj.mode === 'archimate';
-                  return (
-                    <div
-                      key={proj.path}
-                      className={`project-card ${isArchi ? 'is-archi' : 'is-uml'} ${isActive ? 'is-current' : ''}`}
-                      onClick={() => onOpenProject(proj.path)}
-                    >
-                      <div className="project-card-head">
-                        <span className={`studio-badge ${isArchi ? 'is-archi' : 'is-uml'}`}>
-                          {isArchi ? 'NODUS ARCHI' : 'NODUS UML'}
-                        </span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                          {isActive && (
-                            <span className="project-open-tag">{t('dashboard.openTag')}</span>
-                          )}
-                          <button
-                            type="button"
-                            className="dock-btn project-del-btn"
-                            title={t('dashboard.deleteProject')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteProject(proj);
-                            }}
-                          >
-                            <Trash2 size={12} color="#F87171" />
-                          </button>
-                        </div>
-                      </div>
 
-                      <div className="project-card-title">{proj.name}</div>
-                      <div className="project-card-desc">
-                        {proj.description?.trim() || t('dashboard.noDescription')}
+              {visibleProjects.map((proj) => {
+                const isActive = activeNorm && activeNorm === normPath(proj.path);
+                const isArchi = proj.mode === 'archimate';
+                return (
+                  <div
+                    key={proj.path}
+                    className={`ide-table-row ${isActive ? 'is-current' : ''}`}
+                    onClick={() => onOpenProject(proj.path)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenProject(proj.path);
+                      }
+                    }}
+                  >
+                    <div className="ide-cell-project">
+                      <div className="ide-proj-name-row">
+                        {isActive && (
+                          <span className="ide-active-dot" title={t('dashboard.openTag')} />
+                        )}
+                        <span className="ide-proj-name">{proj.name}</span>
                       </div>
-
-                      <div className="project-card-meta mono">
-                        <span>{t('dashboard.counts', { diagrams: proj.diagram_count, elements: proj.element_count })}</span>
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                          <Clock size={10} />
-                          {formatRelativeTime(proj.updated_at_ms, locale)}
-                        </span>
-                      </div>
-                      <div className="project-card-path mono" title={proj.path}>
-                        {proj.path}
+                      <div className="ide-proj-sub mono" title={proj.path}>
+                        {proj.description?.trim() ? `${proj.description.trim()} · ${proj.path}` : proj.path}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+
+                    <div>
+                      <span className={`studio-badge ${isArchi ? 'archi' : 'uml'}`}>
+                        {isArchi ? t('dashboard.archiTag') : t('dashboard.umlTag')}
+                      </span>
+                    </div>
+
+                    <div className="ide-cell-mono mono">
+                      {t('dashboard.counts', {
+                        diagrams: proj.diagram_count,
+                        elements: proj.element_count,
+                      })}
+                    </div>
+
+                    <div className="ide-cell-mono mono">
+                      {formatRelativeTime(proj.updated_at_ms, locale)}
+                    </div>
+
+                    <div className="ide-cell-actions">
+                      <button
+                        type="button"
+                        className="dock-btn project-del-btn"
+                        title={t('dashboard.deleteProject')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteProject(proj);
+                        }}
+                      >
+                        <Trash2 size={12} color="#F87171" />
+                      </button>
+                      <ChevronRight size={14} className="ide-row-arrow" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
-      </div>
+      </main>
     </div>
   );
 };

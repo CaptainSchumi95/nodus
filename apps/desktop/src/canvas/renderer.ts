@@ -336,6 +336,7 @@ export class NodusCanvasEngine {
   }
 
   private draw(): void {
+    this.syncCanvasSize();
     const dpr = window.devicePixelRatio || 1;
     const rect = this.canvas.getBoundingClientRect();
     const w = rect.width;

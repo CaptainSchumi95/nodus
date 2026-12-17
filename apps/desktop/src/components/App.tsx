@@ -2132,8 +2132,9 @@ export const App: React.FC = () => {
   canvasCallbacksRef.current = canvasCallbacks;
   const hasSnapshot = Boolean(snapshot);
 
-  // Canvas Engine setup (mount once snapshot unlocks the <canvas> viewport)
+  // Canvas Engine setup (mount/re-mount whenever entering studio with an active canvas)
   useEffect(() => {
+    if (!hasSnapshot || screen !== 'studio') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const engine = new NodusCanvasEngine(canvas, canvasCallbacksRef.current);
@@ -2143,11 +2144,11 @@ export const App: React.FC = () => {
       engine.destroy();
       engineRef.current = null;
     };
-  }, [hasSnapshot]);
+  }, [hasSnapshot, screen]);
 
   useEffect(() => {
     engineRef.current?.setCallbacks(canvasCallbacks);
-  }, [canvasCallbacks]);
+  }, [canvasCallbacks, screen]);
 
   useEffect(() => {
     engineRef.current?.setPreferences(canvasPrefs);
@@ -2158,6 +2159,7 @@ export const App: React.FC = () => {
     settings.uiFont,
     activeDiagram,
     snapshot,
+    screen,
   ]);
 
   useEffect(() => {
@@ -2202,6 +2204,7 @@ export const App: React.FC = () => {
     activeTool,
     connectRelationKind,
     activeCamera,
+    screen,
   ]);
 
   const applyDslSource = useCallback(
@@ -2238,6 +2241,7 @@ export const App: React.FC = () => {
       setActiveDiagramId(id);
       setSelectedNodeIds([]);
       setSelectedEdgeId(null);
+      setActiveTool('select');
       setZenStepIndex(0);
       const d = snapshot?.project.diagrams[id];
       if (d) {
@@ -2485,28 +2489,59 @@ export const App: React.FC = () => {
     [snapshot?.project.mode],
   );
 
+  const applyLoadedWorkspace = useCallback(
+    (next: AppStateSnapshot) => {
+      cameraMapRef.current.clear();
+      for (const d of Object.values(next.project.diagrams)) {
+        cameraMapRef.current.set(d.id, d.camera);
+      }
+      setCameraVersion((v) => v + 1);
+      const firstDiagId =
+        next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null;
+      const firstDiag = firstDiagId ? next.project.diagrams[firstDiagId] ?? null : null;
+      setSnapshot(next);
+      setConnectError(null);
+      setActiveDiagramId(firstDiagId);
+      setSelectedNodeIds([]);
+      setSelectedEdgeId(null);
+      setHoveredNodeId(null);
+      setActiveTool('select');
+      setDslSplit(false);
+      setConnectRelationKind(
+        firstDiag
+          ? defaultRelationForDiagram(firstDiag.kind)
+          : next.project.mode === 'archimate'
+            ? 'archi_serving'
+            : 'dependency',
+      );
+      setViewMode('diagram');
+      setLeftView('explorer');
+      setExplorerTab('model');
+      setRightPanel((p) =>
+        next.project.mode !== 'archimate' && p === 'hints' ? 'inspector' : p,
+      );
+      setScreen('studio');
+      setHasEnteredStudio(true);
+      recordRecentWorkspace(next);
+      void bridge
+        .runLinter()
+        .then((diags) => setDiagnostics(diags))
+        .catch(() => setDiagnostics([]));
+    },
+    [recordRecentWorkspace],
+  );
+
   const handleOpenWorkspacePath = useCallback(
     async (path: string) => {
       try {
         const next = await bridge.openWorkspace(path);
-        setSnapshot(next);
-        setActiveDiagramId(
-          next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null,
-        );
-        setSelectedNodeIds([]);
-        setSelectedEdgeId(null);
-        setViewMode('diagram');
-        setLeftView('explorer');
-        setExplorerTab('model');
-        setScreen('studio');
-        setHasEnteredStudio(true);
-        recordRecentWorkspace(next);
+        applyLoadedWorkspace(next);
         notify(t('app.notify.openedWorkspace', { name: next.project.name }), 'success');
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), 'error');
       }
     },
-    [notify, recordRecentWorkspace, t],
+    [applyLoadedWorkspace, notify, t],
   );
 
   const handleOpenWorkspaceFolder = useCallback(async () => {
@@ -2527,6 +2562,13 @@ export const App: React.FC = () => {
         async () => {
           try {
             await bridge.deleteWorkspace(proj.path);
+            if (
+              snapshot?.workspace_dir &&
+              snapshot.workspace_dir.replace(/\\/g, '/').toLowerCase() ===
+                proj.path.replace(/\\/g, '/').toLowerCase()
+            ) {
+              setHasEnteredStudio(false);
+            }
             await refreshDashboardProjects();
             notify(t('dashboard.deletedToast', { name: proj.name }), 'info');
           } catch (err) {
@@ -2535,26 +2577,18 @@ export const App: React.FC = () => {
         },
       );
     },
-    [confirmOrRun, refreshDashboardProjects, notify, t],
+    [confirmOrRun, refreshDashboardProjects, notify, snapshot, t],
   );
 
   const handleResetShowcase = useCallback(async () => {
     try {
       const next = await bridge.resetShowcase();
-      setSnapshot(next);
-      setActiveDiagramId(next.project.default_diagram_id);
-      setSelectedNodeIds([]);
-      setSelectedEdgeId(null);
-      setViewMode('diagram');
-      setLeftView('explorer');
-      setExplorerTab('model');
-      setScreen('studio');
-      setHasEnteredStudio(true);
+      applyLoadedWorkspace(next);
       notify(t('app.notify.resetShowcase'), 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     }
-  }, [notify, t]);
+  }, [applyLoadedWorkspace, notify, t]);
 
   const handleLoadArchimateShowcase = useCallback(async () => {
     try {
@@ -2563,21 +2597,12 @@ export const App: React.FC = () => {
         showcase: true,
         mode: 'archimate',
       });
-      setSnapshot(next);
-      setActiveDiagramId(next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null);
-      setSelectedNodeIds([]);
-      setSelectedEdgeId(null);
-      setViewMode('diagram');
-      setLeftView('explorer');
-      setExplorerTab('model');
-      setScreen('studio');
-      setHasEnteredStudio(true);
-      recordRecentWorkspace(next);
+      applyLoadedWorkspace(next);
       notify(t('app.notify.createdProject', { name: next.project.name }), 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     }
-  }, [notify, recordRecentWorkspace, t]);
+  }, [applyLoadedWorkspace, notify, t]);
 
   const handleImportArchimate = useCallback(async () => {
     try {
@@ -2586,21 +2611,12 @@ export const App: React.FC = () => {
       ]);
       if (!picked) return;
       const next = await bridge.importArchimateFile(picked);
-      setSnapshot(next);
-      setActiveDiagramId(next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null);
-      setSelectedNodeIds([]);
-      setSelectedEdgeId(null);
-      setViewMode('diagram');
-      setLeftView('explorer');
-      setExplorerTab('model');
-      setScreen('studio');
-      setHasEnteredStudio(true);
-      recordRecentWorkspace(next);
+      applyLoadedWorkspace(next);
       notify(t('archi.importedToast', { name: next.project.name }), 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     }
-  }, [notify, recordRecentWorkspace, t]);
+  }, [applyLoadedWorkspace, notify, t]);
 
   const handleDiagramContextMenu = useCallback(
     (diag: Diagram, clientX: number, clientY: number) => {
@@ -4113,16 +4129,7 @@ export const App: React.FC = () => {
               initialDiagram,
               mode,
             });
-            setSnapshot(next);
-            setActiveDiagramId(next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null);
-            setSelectedNodeIds([]);
-            setSelectedEdgeId(null);
-            setViewMode('diagram');
-            setLeftView('explorer');
-            setExplorerTab('model');
-            setScreen('studio');
-            setHasEnteredStudio(true);
-            recordRecentWorkspace(next);
+            applyLoadedWorkspace(next);
             notify(t('app.notify.createdProject', { name: next.project.name }), 'success');
           } catch (err) {
             notify(err instanceof Error ? err.message : String(err), 'error');
