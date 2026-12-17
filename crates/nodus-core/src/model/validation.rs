@@ -38,12 +38,18 @@ pub fn validate_relation(project: &Project, relation: &Relation) -> Result<()> {
             }
             let src_ok = matches!(
                 source.kind,
-                ElementKind::Class { .. } | ElementKind::AbstractClass { .. }
+                ElementKind::Class { .. }
+                    | ElementKind::AbstractClass { .. }
+                    | ElementKind::Component
+                    | ElementKind::ArtifactNode
             );
-            let dst_ok = matches!(target.kind, ElementKind::Interface { .. });
+            let dst_ok = matches!(
+                target.kind,
+                ElementKind::Interface { .. } | ElementKind::Component
+            );
             if !(src_ok && dst_ok) {
                 return Err(NodusError::Validation(
-                    "Interface Realization requires a Class/AbstractClass source and an Interface target".into(),
+                    "Realization requires a Class/AbstractClass/Component source and an Interface/Component target".into(),
                 ));
             }
         }
@@ -115,6 +121,31 @@ pub fn validate_relation(project: &Project, relation: &Relation) -> Result<()> {
                 return Err(NodusError::Validation(
                     "Sequence messages require both source and target to be Lifeline elements"
                         .into(),
+                ));
+            }
+        }
+        RelationKind::ControlFlow | RelationKind::ObjectFlow => {
+            if same_node && !matches!(source.kind, ElementKind::ActivityAction) {
+                return Err(NodusError::Validation(format!(
+                    "{} cannot self-loop on this node",
+                    relation.kind.label()
+                )));
+            }
+            let valid_src = is_activity_endpoint(source);
+            let valid_dst = is_activity_endpoint(target);
+            if !valid_src || !valid_dst {
+                return Err(NodusError::Validation(format!(
+                    "{} requires Activity or Swimlane endpoints",
+                    relation.kind.label()
+                )));
+            }
+        }
+        RelationKind::Transition => {
+            let valid_src = is_state_endpoint(source);
+            let valid_dst = is_state_endpoint(target);
+            if !valid_src || !valid_dst {
+                return Err(NodusError::Validation(
+                    "State Transition requires State Machine endpoints".into(),
                 ));
             }
         }
@@ -293,12 +324,37 @@ pub fn validate_relation(project: &Project, relation: &Relation) -> Result<()> {
     Ok(())
 }
 
+fn is_activity_endpoint(el: &Element) -> bool {
+    matches!(
+        el.kind,
+        ElementKind::ActivityInitial
+            | ElementKind::ActivityFinal
+            | ElementKind::ActivityAction
+            | ElementKind::ActivityDecision
+            | ElementKind::ActivityFork { .. }
+            | ElementKind::Swimlane
+            | ElementKind::Note { .. }
+    )
+}
+
+fn is_state_endpoint(el: &Element) -> bool {
+    matches!(
+        el.kind,
+        ElementKind::StateInitial
+            | ElementKind::StateFinal
+            | ElementKind::StateNode { .. }
+            | ElementKind::ChoicePseudo
+            | ElementKind::Note { .. }
+    )
+}
+
 fn is_generalizable(el: &Element) -> bool {
     matches!(
         el.kind,
         ElementKind::Class { .. }
             | ElementKind::AbstractClass { .. }
             | ElementKind::Interface { .. }
+            | ElementKind::Component
             | ElementKind::Actor
             | ElementKind::UseCase { .. }
     )
@@ -309,7 +365,13 @@ fn is_associable(el: &Element) -> bool {
 }
 
 fn is_dependency_endpoint(el: &Element) -> bool {
-    is_associable(el) || matches!(el.kind, ElementKind::PackageNode)
+    is_associable(el)
+        || matches!(
+            el.kind,
+            ElementKind::PackageNode
+                | ElementKind::ArtifactNode
+                | ElementKind::DeploymentNode
+        )
 }
 
 fn is_bpmn_message_endpoint(el: &Element) -> bool {

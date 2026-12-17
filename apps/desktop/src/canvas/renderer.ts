@@ -504,6 +504,11 @@ export class NodusCanvasEngine {
       nodeByEl.set(n.element_id, n);
     }
 
+    const parentIds = new Set<string>();
+    for (const n of diagram.nodes) {
+      if (n.parent_node_id) parentIds.add(n.parent_node_id);
+    }
+
     const orderedNodes = [...diagram.nodes].sort((a, b) => {
       const rank = (n: DiagramNode): number => {
         const el = project.elements[n.element_id];
@@ -517,11 +522,12 @@ export class NodusCanvasEngine {
             return -12;
           case 'system_boundary':
           case 'package_node':
+          case 'deployment_node':
             return -10;
           case 'combined_fragment':
             return -5;
           case 'archimate':
-            return ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike ? -8 : 0;
+            return el.kind.data.concept === 'grouping' ? -12 : parentIds.has(n.id) ? -6 : 0;
           case 'bpmn_event':
             return el.kind.data.event_kind === 'boundary' ? 10 : 0;
           default:
@@ -531,48 +537,60 @@ export class NodusCanvasEngine {
       return rank(a) - rank(b) || this.nodeDepth(a.id) - this.nodeDepth(b.id) || a.z_index - b.z_index;
     });
 
-    const isContainer = (el: Element): boolean =>
+    const isStructuralFrame = (el: Element): boolean =>
       el.kind.type === 'pool' ||
       el.kind.type === 'swimlane' ||
       el.kind.type === 'system_boundary' ||
       el.kind.type === 'package_node' ||
+      el.kind.type === 'deployment_node' ||
       el.kind.type === 'combined_fragment' ||
       el.kind.type === 'sketch_group' ||
-      (el.kind.type === 'archimate' && Boolean(ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike));
+      (el.kind.type === 'archimate' && el.kind.data.concept === 'grouping');
 
     const parallelOffsets = computeParallelEdgeOffsets(diagram, project.relations);
 
-    // 1. Background containers
-    for (const node of orderedNodes) {
-      const el = project.elements[node.element_id];
-      if (el && isContainer(el)) {
+    if (diagram.kind === 'archimate_view' || diagram.kind === 'archimate_sketch') {
+      // Archi standard: draw containers sorted by depth, then leaf nodes, then ALL edges on top
+      for (const node of orderedNodes) {
+        const el = project.elements[node.element_id];
+        if (!el) continue;
         const style = withOverlays ? this.computeNodeStyle(node, el) : { lightMode: light };
         drawNode(ctx, node, el, style, withOverlays && this.overlay.selectedNodeIds.includes(node.id));
       }
-    }
-
-    // 2. Sequence lifelines + activation bars
-    if (diagram.kind === 'sequence') {
-      this.drawSequenceLifelines(ctx, project, diagram, nodeByEl, light);
-    }
-
-    // 3. Edges & Nodes (Sequence draws lifelines/nodes before message arrows; others draw edges beneath nodes)
-    if (diagram.kind === 'sequence') {
+      this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays, parallelOffsets);
+    } else {
+      // 1. Background containers & parent frames
       for (const node of orderedNodes) {
         const el = project.elements[node.element_id];
-        if (el && !isContainer(el)) {
+        if (el && (isStructuralFrame(el) || parentIds.has(node.id))) {
           const style = withOverlays ? this.computeNodeStyle(node, el) : { lightMode: light };
           drawNode(ctx, node, el, style, withOverlays && this.overlay.selectedNodeIds.includes(node.id));
         }
       }
-      this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays, parallelOffsets);
-    } else {
-      this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays, parallelOffsets);
-      for (const node of orderedNodes) {
-        const el = project.elements[node.element_id];
-        if (el && !isContainer(el)) {
-          const style = withOverlays ? this.computeNodeStyle(node, el) : { lightMode: light };
-          drawNode(ctx, node, el, style, withOverlays && this.overlay.selectedNodeIds.includes(node.id));
+
+      // 2. Sequence lifelines + activation bars
+      if (diagram.kind === 'sequence') {
+        this.drawSequenceLifelines(ctx, project, diagram, nodeByEl, light);
+      }
+
+      // 3. Edges & Nodes
+      if (diagram.kind === 'sequence') {
+        for (const node of orderedNodes) {
+          const el = project.elements[node.element_id];
+          if (el && !isStructuralFrame(el) && !parentIds.has(node.id)) {
+            const style = withOverlays ? this.computeNodeStyle(node, el) : { lightMode: light };
+            drawNode(ctx, node, el, style, withOverlays && this.overlay.selectedNodeIds.includes(node.id));
+          }
+        }
+        this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays, parallelOffsets);
+      } else {
+        this.drawAllEdges(ctx, project, diagram, nodeByEl, light, withOverlays, parallelOffsets);
+        for (const node of orderedNodes) {
+          const el = project.elements[node.element_id];
+          if (el && !isStructuralFrame(el) && !parentIds.has(node.id)) {
+            const style = withOverlays ? this.computeNodeStyle(node, el) : { lightMode: light };
+            drawNode(ctx, node, el, style, withOverlays && this.overlay.selectedNodeIds.includes(node.id));
+          }
         }
       }
     }
@@ -1114,6 +1132,7 @@ export class NodusCanvasEngine {
       el.kind.type === 'swimlane' ||
       el.kind.type === 'system_boundary' ||
       el.kind.type === 'package_node' ||
+      el.kind.type === 'deployment_node' ||
       el.kind.type === 'combined_fragment' ||
       el.kind.type === 'sketch_group' ||
       (el.kind.type === 'archimate' && Boolean(ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike))
@@ -1127,6 +1146,7 @@ export class NodusCanvasEngine {
       el.kind.type === 'swimlane' ||
       el.kind.type === 'system_boundary' ||
       el.kind.type === 'package_node' ||
+      el.kind.type === 'deployment_node' ||
       el.kind.type === 'combined_fragment' ||
       el.kind.type === 'sketch_group'
     ) {
@@ -1134,7 +1154,7 @@ export class NodusCanvasEngine {
     }
     if (el.kind.type === 'archimate' && ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike) {
       const hasChildren = Boolean(this.diagram?.nodes.some((n) => n.parent_node_id === node.id));
-      return hasChildren || el.kind.data.concept === 'grouping' || el.kind.data.concept === 'location';
+      return hasChildren || el.kind.data.concept === 'grouping';
     }
     return false;
   }
@@ -1218,6 +1238,21 @@ export class NodusCanvasEngine {
 
   private minSizeForElement(el: Element | undefined): { minW: number; minH: number; keepAspect: boolean } {
     switch (el?.kind.type) {
+      case 'activity_initial':
+      case 'state_initial':
+      case 'activity_final':
+      case 'state_final':
+        return { minW: 20, minH: 20, keepAspect: true };
+      case 'activity_decision':
+      case 'choice_pseudo':
+        return { minW: 34, minH: 34, keepAspect: true };
+      case 'activity_fork':
+        return { minW: 10, minH: 10, keepAspect: false };
+      case 'archimate':
+        if (el.kind.data.concept === 'and_junction' || el.kind.data.concept === 'or_junction') {
+          return { minW: 16, minH: 16, keepAspect: true };
+        }
+        return { minW: 60, minH: 44, keepAspect: false };
       case 'bpmn_event':
         return { minW: 28, minH: 28, keepAspect: true };
       case 'bpmn_gateway':

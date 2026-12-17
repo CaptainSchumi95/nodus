@@ -194,6 +194,18 @@ export type ElementKind =
   | { type: 'ep_process'; data: { owner: string | null } }
   | { type: 'ep_resource'; data: { resource_kind: EpResourceKind; is_rule: boolean } }
   | { type: 'ep_goal'; data: { metric: string | null } }
+  | { type: 'activity_initial' }
+  | { type: 'activity_final' }
+  | { type: 'activity_action' }
+  | { type: 'activity_decision' }
+  | { type: 'activity_fork'; data: { horizontal: boolean } }
+  | { type: 'state_initial' }
+  | { type: 'state_final' }
+  | { type: 'state_node'; data: { entry_action: string | null; do_activity: string | null; exit_action: string | null } }
+  | { type: 'choice_pseudo' }
+  | { type: 'component' }
+  | { type: 'artifact_node' }
+  | { type: 'deployment_node' }
   | { type: 'archimate'; data: { concept: ArchiConcept } }
   | { type: 'sketch_sticky'; data: { color?: string | null } }
   | { type: 'sketch_group' };
@@ -226,6 +238,9 @@ export type RelationKind =
   | 'return_message'
   | 'create_message'
   | 'destroy_message'
+  | 'control_flow'
+  | 'object_flow'
+  | 'transition'
   | 'sequence_flow'
   | 'message_flow'
   | 'data_association'
@@ -269,6 +284,9 @@ export type DiagramKind =
   | 'class'
   | 'use_case'
   | 'sequence'
+  | 'activity'
+  | 'state_machine'
+  | 'component'
   | 'bpmn'
   | 'eriksson_penker'
   | 'archimate_view'
@@ -633,7 +651,17 @@ export interface CopilotResponse {
   usage?: TokenUsage | null;
 }
 
-export type ViewMode = 'diagram' | 'xray' | 'git_diff' | 'archi_matrix';
+export interface WorkspaceSummary {
+  name: string;
+  path: string;
+  mode: ProjectMode;
+  description: string;
+  diagram_count: number;
+  element_count: number;
+  updated_at_ms: number;
+}
+
+export type ViewMode = 'diagram' | 'xray' | 'git_diff' | 'archi_matrix' | 'archi_visualiser';
 
 export type ActiveTool =
   | 'select'
@@ -658,6 +686,18 @@ export type ActiveTool =
   | 'create_fragment_alt'
   | 'create_fragment_opt'
   | 'create_fragment_loop'
+  | 'create_activity_initial'
+  | 'create_activity_final'
+  | 'create_activity_action'
+  | 'create_activity_decision'
+  | 'create_activity_fork'
+  | 'create_state_initial'
+  | 'create_state_final'
+  | 'create_state_node'
+  | 'create_choice_pseudo'
+  | 'create_component'
+  | 'create_artifact_node'
+  | 'create_deployment_node'
   | 'create_bpmn_pool'
   | 'create_bpmn_lane'
   | 'create_bpmn_start'

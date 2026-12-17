@@ -19,6 +19,7 @@ import type {
   ProjectMode,
   QuickFix,
   VisualDiffReport,
+  WorkspaceSummary,
   XRayImpact,
 } from '../types/nodus';
 
@@ -98,6 +99,15 @@ export async function undoLastAiBatch(): Promise<CommandOutcome> {
 
 export async function openWorkspace(path: string): Promise<AppStateSnapshot> {
   return tauriInvoke('open_workspace', { path });
+}
+
+export async function listKnownWorkspaces(extraPaths?: string[]): Promise<WorkspaceSummary[]> {
+  if (!isTauri()) return [];
+  return tauriInvoke('list_known_workspaces', { extraPaths: extraPaths ?? null });
+}
+
+export async function deleteWorkspace(path: string): Promise<boolean> {
+  return tauriInvoke('delete_workspace', { path });
 }
 
 export async function createWorkspace(opts: {

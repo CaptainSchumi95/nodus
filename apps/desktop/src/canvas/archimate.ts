@@ -61,7 +61,7 @@ export const ARCHI_LAYERS: ArchiLayerMeta[] = [
     labelEn: 'Strategy',
     labelSk: 'Stratégia',
     accent: '#F59E0B',
-    classicFill: '#F5DEC4',
+    classicFill: '#F5DEAA',
     darkTint: 'rgba(245, 158, 11, 0.14)',
   },
   {
@@ -93,7 +93,7 @@ export const ARCHI_LAYERS: ArchiLayerMeta[] = [
     labelEn: 'Physical',
     labelSk: 'Fyzická vrstva',
     accent: '#10B981',
-    classicFill: '#C9E7B7',
+    classicFill: '#B8E3A3',
     darkTint: 'rgba(16, 185, 129, 0.14)',
   },
   {
@@ -1193,6 +1193,66 @@ export function allowsConceptInViewpoint(
   }
 }
 
+export type ArchiShapeStyle =
+  | 'square'
+  | 'rounded'
+  | 'pill'
+  | 'chamfer'
+  | 'cube3d'
+  | 'top_band'
+  | 'top_bottom_band'
+  | 'half_top_band'
+  | 'wavy_doc'
+  | 'dog_ear'
+  | 'cloud'
+  | 'oval'
+  | 'grouping'
+  | 'junction';
+
+export function getArchiShapeStyle(concept: ArchiConcept): ArchiShapeStyle {
+  if (concept === 'and_junction' || concept === 'or_junction') return 'junction';
+  if (concept === 'grouping') return 'grouping';
+  if (concept === 'location') return 'square';
+  if (concept === 'meaning') return 'cloud';
+  if (concept === 'value') return 'oval';
+  if (concept === 'representation' || concept === 'deliverable') return 'wavy_doc';
+  if (concept === 'artifact') return 'dog_ear';
+  if (concept === 'business_object' || concept === 'data_object') return 'top_band';
+  if (concept === 'contract') return 'top_bottom_band';
+  if (concept === 'product') return 'half_top_band';
+  if (concept === 'node' || concept === 'device') return 'cube3d';
+  if (
+    concept === 'business_service' ||
+    concept === 'application_service' ||
+    concept === 'technology_service'
+  ) {
+    return 'pill';
+  }
+  const meta = ARCHI_CONCEPT_MAP[concept];
+  if (meta.aspect === 'motivation') return 'chamfer';
+  if (
+    meta.aspect === 'behavior' ||
+    concept === 'capability' ||
+    concept === 'value_stream' ||
+    concept === 'course_of_action' ||
+    concept === 'work_package'
+  ) {
+    return 'rounded';
+  }
+  return 'square';
+}
+
+const DARK_LAYER_FILLS: Record<ArchiLayer, [string, string]> = {
+  strategy: ['#1F1A12', '#16130E'],
+  business: ['#1E1C11', '#15140D'],
+  application: ['#101D26', '#0D161E'],
+  technology: ['#10201A', '#0D1814'],
+  physical: ['#112217', '#0D1911'],
+  motivation: ['#1A1628', '#13101E'],
+  implementation: ['#23141A', '#190F14'],
+  other: ['#161B24', '#11151C'],
+};
+
 export function getArchiConceptColors(
   concept: ArchiConcept,
   style: ArchimateColorStyle,
@@ -1211,29 +1271,31 @@ export function getArchiConceptColors(
   if (style === 'archi_classic') {
     const fill =
       concept === 'grouping'
-        ? '#F1F5F9'
+        ? '#F8FAFC'
         : concept === 'location'
-          ? '#FFE8CC'
+          ? '#FFB973'
           : lMeta.classicFill;
     return {
       accent: lMeta.accent,
       fillTop: fill,
       fillBot: fill,
-      border: '#475569',
+      border: '#334155',
       textPrimary: '#0F172A',
       textSecondary: '#334155',
       badgeText: '#1E293B',
       isClassic: true,
     };
   }
+  const [fillTop, fillBot] =
+    concept === 'location' ? ['#261910', '#1B120C'] : DARK_LAYER_FILLS[meta.layer];
   return {
-    accent: lMeta.accent,
-    fillTop: '#161C28',
-    fillBot: '#10151F',
-    border: lMeta.accent,
+    accent: concept === 'location' ? '#FB923C' : lMeta.accent,
+    fillTop,
+    fillBot,
+    border: concept === 'location' ? '#FB923C' : lMeta.accent,
     textPrimary: '#F1F5F9',
     textSecondary: '#94A3B8',
-    badgeText: lMeta.accent,
+    badgeText: concept === 'location' ? '#FB923C' : lMeta.accent,
     isClassic: false,
   };
 }

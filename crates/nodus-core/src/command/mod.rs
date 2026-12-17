@@ -186,6 +186,12 @@ pub enum Command {
         node_id: Uuid,
         pinned: bool,
     },
+    SetNodeStyle {
+        diagram_id: Uuid,
+        node_id: Uuid,
+        #[serde(default)]
+        accent_override: Option<String>,
+    },
     RemoveNodeFromDiagram {
         diagram_id: Uuid,
         node_id: Uuid,
@@ -1140,6 +1146,30 @@ fn apply_single(
             node.pinned = pinned;
             changed_diagram_ids.push(diagram_id);
         }
+        Command::SetNodeStyle {
+            diagram_id,
+            node_id,
+            accent_override,
+        } => {
+            let diag = project
+                .diagrams
+                .get_mut(&diagram_id)
+                .ok_or_else(|| NodusError::NotFound(format!("diagram {diagram_id}")))?;
+            let node = diag
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == node_id)
+                .ok_or_else(|| NodusError::NotFound(format!("node {node_id}")))?;
+            node.accent_override = accent_override.and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            });
+            changed_diagram_ids.push(diagram_id);
+        }
         Command::RemoveNodeFromDiagram {
             diagram_id,
             node_id,
@@ -1517,6 +1547,7 @@ fn cmd_name(cmd: &Command) -> &'static str {
         Command::AddNodeToDiagram { .. } => "AddNodeToDiagram",
         Command::MoveResizeNode { .. } => "MoveResizeNode",
         Command::SetNodePinned { .. } => "SetNodePinned",
+        Command::SetNodeStyle { .. } => "SetNodeStyle",
         Command::RemoveNodeFromDiagram { .. } => "RemoveNodeFromDiagram",
         Command::CreateRelation { .. } => "CreateRelation",
         Command::UpdateRelation { .. } => "UpdateRelation",

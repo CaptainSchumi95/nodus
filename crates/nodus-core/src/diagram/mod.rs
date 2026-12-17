@@ -15,6 +15,9 @@ pub enum DiagramKind {
     Class,
     UseCase,
     Sequence,
+    Activity,
+    StateMachine,
+    Component,
     Bpmn,
     ErikssonPenker,
     #[serde(rename = "archimate_view")]
@@ -29,6 +32,9 @@ impl DiagramKind {
             DiagramKind::Class => "UML Class",
             DiagramKind::UseCase => "UML Use Case",
             DiagramKind::Sequence => "UML Sequence",
+            DiagramKind::Activity => "UML Activity",
+            DiagramKind::StateMachine => "UML State Machine",
+            DiagramKind::Component => "UML Component",
             DiagramKind::Bpmn => "BPMN 2.0",
             DiagramKind::ErikssonPenker => "Eriksson-Penker",
             DiagramKind::ArchiMateView => "ArchiMate View",
@@ -339,6 +345,36 @@ pub fn estimate_node_size(element: &Element) -> (f64, f64) {
                 let h = if chars > 30 { dh + 16.0 } else { dh };
                 (w, h)
             }
+        }
+        ElementKind::ActivityInitial | ElementKind::StateInitial => (26.0, 26.0),
+        ElementKind::ActivityFinal | ElementKind::StateFinal => (30.0, 30.0),
+        ElementKind::ActivityAction => {
+            let w = ((element.name.chars().count() as f64) * 8.2 + 44.0).clamp(150.0, 260.0);
+            (w, 58.0)
+        }
+        ElementKind::ActivityDecision | ElementKind::ChoicePseudo => (46.0, 46.0),
+        ElementKind::ActivityFork { horizontal } => {
+            if *horizontal {
+                (140.0, 14.0)
+            } else {
+                (14.0, 120.0)
+            }
+        }
+        ElementKind::StateNode { .. } => {
+            let w = ((element.name.chars().count() as f64) * 8.4 + 48.0).clamp(170.0, 270.0);
+            (w, 86.0)
+        }
+        ElementKind::Component => {
+            let w = ((element.name.chars().count() as f64) * 8.5 + 56.0).clamp(184.0, 280.0);
+            (w, 76.0)
+        }
+        ElementKind::ArtifactNode => {
+            let w = ((element.name.chars().count() as f64) * 8.2 + 48.0).clamp(170.0, 260.0);
+            (w, 68.0)
+        }
+        ElementKind::DeploymentNode => {
+            let w = ((element.name.chars().count() as f64) * 8.5 + 64.0).clamp(220.0, 340.0);
+            (w, 120.0)
         }
         ElementKind::SketchSticky { .. } => (180.0, 108.0),
         ElementKind::SketchGroup => (380.0, 220.0),

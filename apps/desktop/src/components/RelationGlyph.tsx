@@ -14,6 +14,7 @@ export const RelationGlyph: React.FC<RelationGlyphProps> = ({ kind, color = '#94
     kind === 'include' ||
     kind === 'extend' ||
     kind === 'return_message' ||
+    kind === 'object_flow' ||
     kind === 'message_flow' ||
     kind === 'data_association' ||
     kind === 'ep_achieve' ||
@@ -47,6 +48,7 @@ export const RelationGlyph: React.FC<RelationGlyphProps> = ({ kind, color = '#94
     kind === 'ep_output' ||
     kind === 'ep_control' ||
     kind === 'ep_supply' ||
+    kind === 'archi_assignment' ||
     kind === 'archi_triggering' ||
     kind === 'archi_flow';
 
@@ -59,10 +61,12 @@ export const RelationGlyph: React.FC<RelationGlyphProps> = ({ kind, color = '#94
     kind === 'return_message' ||
     kind === 'create_message' ||
     kind === 'destroy_message' ||
+    kind === 'control_flow' ||
+    kind === 'object_flow' ||
+    kind === 'transition' ||
     kind === 'message_flow' ||
     kind === 'data_association' ||
     kind === 'ep_achieve' ||
-    kind === 'archi_assignment' ||
     kind === 'archi_serving' ||
     kind === 'archi_access' ||
     kind === 'archi_influence';

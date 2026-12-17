@@ -38,6 +38,27 @@ const SK_DIAGRAM_CATALOG: Record<
     description:
       'Vizualizuje chronologickú výmenu správ medzi účastníkmi (lifelines), aktivačné bloky a kombinované fragmenty alt / opt / loop.',
   },
+  activity: {
+    group: 'UML 2.5',
+    title: 'Diagram aktivít (Activity)',
+    defaultName: 'Diagram aktivít',
+    description:
+      'Modeluje tok aktivít, rozhodovacie uzly, paralelné vetvenie (Fork/Join) a zodpovednostné dráhy.',
+  },
+  state_machine: {
+    group: 'UML 2.5',
+    title: 'Stavový diagram (State Machine)',
+    defaultName: 'Stavový diagram',
+    description:
+      'Zachytáva životný cyklus stavov (entry / do / exit), počiatočný/koncový stav a prechody s podmienkami.',
+  },
+  component: {
+    group: 'UML 2.5',
+    title: 'Diagram komponentov a nasadenia',
+    defaultName: 'Diagram komponentov',
+    description:
+      'Modeluje modulárne UML komponenty, rozhrania, artefakty a 3D uzly nasadenia (Deployment Nodes).',
+  },
   bpmn: {
     group: 'BPMN 2.0',
     title: 'BPMN procesný diagram',
@@ -84,6 +105,9 @@ const SK_RELATIONS: Record<RelationKind, { label: string; description: string }>
   return_message: { label: 'Návratová správa', description: 'Odpoveď späť volajúcemu (čiarkovaná šípka)' },
   create_message: { label: 'Vytvorenie', description: 'Inštancuje cieľového účastníka' },
   destroy_message: { label: 'Zničenie', description: 'Ukončí životnosť cieľového účastníka' },
+  control_flow: { label: 'Riadiaci tok', description: 'Prechod riadenia medzi akciami a uzlami' },
+  object_flow: { label: 'Dátový tok', description: 'Čiarkovaný tok dát alebo objektu medzi akciami' },
+  transition: { label: 'Prechod (Transition)', description: 'Prechod medzi stavmi pri udalosti alebo podmienke' },
   sequence_flow: { label: 'Sekvenčný tok', description: 'Poradie riadenia medzi úlohami, bránami a udalosťami' },
   message_flow: { label: 'Tok správ', description: 'Komunikácia medzi bazénmi alebo dráhami (čiarkovaná)' },
   data_association: { label: 'Dátová väzba', description: 'Číta alebo zapisuje do dátového úložiska' },
@@ -342,6 +366,78 @@ const SK_TOOLS: Partial<
     description: 'Podporný softvérový / ERP systém',
     hint: 'EP IT SYSTÉM · Kliknite na plátno pre umiestnenie · Esc zrušiť',
   },
+  create_activity_initial: {
+    label: 'Počiatočný uzol',
+    shortLabel: 'Štart',
+    description: 'Počiatočný bod diagramu aktivít',
+    hint: 'POČIATOČNÝ UZOL · Kliknite na plátno · Esc zrušiť',
+  },
+  create_activity_final: {
+    label: 'Koncový uzol',
+    shortLabel: 'Koniec',
+    description: 'Ukončenie toku aktivít',
+    hint: 'KONCOVÝ UZOL · Kliknite na plátno · Esc zrušiť',
+  },
+  create_activity_action: {
+    label: 'Akcia',
+    shortLabel: 'Akcia',
+    description: 'Krok / činnosť v diagrame aktivít',
+    hint: 'AKCIA · Kliknite na plátno · Esc zrušiť',
+  },
+  create_activity_decision: {
+    label: 'Rozhodnutie',
+    shortLabel: 'Vetvenie',
+    description: 'Podmienený kosoštvorec rozhodnutia/zlúčenia',
+    hint: 'ROZHODNUTIE · Kliknite na plátno · Esc zrušiť',
+  },
+  create_activity_fork: {
+    label: 'Fork / Join',
+    shortLabel: 'Fork',
+    description: 'Synchronizačná lišta paralelného toku',
+    hint: 'FORK / JOIN · Kliknite na plátno · Esc zrušiť',
+  },
+  create_state_initial: {
+    label: 'Počiatočný stav',
+    shortLabel: 'Štart',
+    description: 'Počiatočný pseudostav automatu',
+    hint: 'POČIATOČNÝ STAV · Kliknite na plátno · Esc zrušiť',
+  },
+  create_state_final: {
+    label: 'Koncový stav',
+    shortLabel: 'Koniec',
+    description: 'Koncový stav životného cyklu',
+    hint: 'KONCOVÝ STAV · Kliknite na plátno · Esc zrušiť',
+  },
+  create_state_node: {
+    label: 'Stav',
+    shortLabel: 'Stav',
+    description: 'Stav so sekciou entry / do / exit',
+    hint: 'STAV · Kliknite na plátno · Esc zrušiť',
+  },
+  create_choice_pseudo: {
+    label: 'Voľba (Choice)',
+    shortLabel: 'Voľba',
+    description: 'Dynamický bod vetvenia stavu',
+    hint: 'VOĽBA · Kliknite na plátno · Esc zrušiť',
+  },
+  create_component: {
+    label: 'Komponent',
+    shortLabel: 'Komp.',
+    description: 'Modulárny UML <<component>>',
+    hint: 'KOMPONENT · Kliknite na plátno · Esc zrušiť',
+  },
+  create_artifact_node: {
+    label: 'Artefakt',
+    shortLabel: 'Artefakt',
+    description: 'Nasadený súbor / balík / kontajner',
+    hint: 'ARTEFAKT · Kliknite na plátno · Esc zrušiť',
+  },
+  create_deployment_node: {
+    label: 'Uzol nasadenia',
+    shortLabel: 'Uzol',
+    description: '3D hardvérový alebo cloudový uzol',
+    hint: 'UZOL NASADENIA · Kliknite na plátno · Esc zrušiť',
+  },
 };
 
 const SK_SECTIONS: Record<string, string> = {
@@ -350,6 +446,9 @@ const SK_SECTIONS: Record<string, string> = {
   'Class Features': 'Členy triedy',
   'Use Case Elements': 'Prvky prípadov použitia',
   'Participants & Fragments': 'Účastníci a fragmenty',
+  'Activity Nodes': 'Uzly aktivít',
+  'States & Pseudostates': 'Stavy a pseudostavy',
+  'Components & Nodes': 'Komponenty a uzly',
   'Containers & Data': 'Kontajnery a dáta',
   Events: 'Udalosti',
   'Tasks & Gateways': 'Úlohy a brány',

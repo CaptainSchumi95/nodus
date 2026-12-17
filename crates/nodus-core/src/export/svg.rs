@@ -199,6 +199,25 @@ pub fn export_svg(project: &Project, diagram_id: Uuid, theme: SvgTheme) -> Resul
                 render_edge_svg(&mut svg, diag, edge, rel, &node_by_el, pal);
             }
         }
+    } else if matches!(
+        diag.kind,
+        DiagramKind::ArchiMateView | DiagramKind::ArchiMateSketch
+    ) {
+        for node in &ordered_nodes {
+            if let Some(el) = project.elements.get(&node.element_id) {
+                if !is_background_container(&el.kind) {
+                    render_node_svg(&mut svg, project, diag, node, el, pal, theme);
+                }
+            }
+        }
+        for edge in &diag.edges {
+            if let Some(rel) = project.relations.get(&edge.relation_id) {
+                if is_hidden_nested_edge(&node_by_el, rel) {
+                    continue;
+                }
+                render_edge_svg(&mut svg, diag, edge, rel, &node_by_el, pal);
+            }
+        }
     } else {
         for node in &ordered_nodes {
             if let Some(el) = project.elements.get(&node.element_id) {
@@ -239,6 +258,7 @@ fn is_background_container(kind: &ElementKind) -> bool {
             | ElementKind::Swimlane
             | ElementKind::SystemBoundary
             | ElementKind::PackageNode
+            | ElementKind::DeploymentNode
             | ElementKind::CombinedFragment { .. }
             | ElementKind::SketchGroup
     )
@@ -898,6 +918,172 @@ fn render_node_svg(
                 fg = pal.text_primary
             );
         }
+        ElementKind::ActivityInitial | ElementKind::StateInitial => {
+            let cx = x + w * 0.5;
+            let cy = y + h * 0.5;
+            let r = w.min(h) * 0.44;
+            let fill = node.accent_override.as_deref().unwrap_or(pal.text_primary);
+            let _ = writeln!(svg, r#"<circle cx="{cx}" cy="{cy}" r="{r}" fill="{fill}" />"#);
+        }
+        ElementKind::ActivityFinal | ElementKind::StateFinal => {
+            let cx = x + w * 0.5;
+            let cy = y + h * 0.5;
+            let r = w.min(h) * 0.46;
+            let col = node.accent_override.as_deref().unwrap_or(pal.text_primary);
+            let _ = writeln!(
+                svg,
+                r#"<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{col}" stroke-width="2" />
+<circle cx="{cx}" cy="{cy}" r="{ri}" fill="{col}" />"#,
+                ri = r * 0.58
+            );
+        }
+        ElementKind::ActivityAction => {
+            let accent = node.accent_override.as_deref().unwrap_or(pal.cobalt);
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="url(#nodusCardGrad)" stroke="{accent}" stroke-width="1.5" />
+<text x="{cx}" y="{cy}" text-anchor="middle" fill="{fg}" font-family="'Roboto Condensed', sans-serif" font-size="13" font-weight="600">{name}</text>"#,
+                cx = x + w * 0.5,
+                cy = y + h * 0.5 + 4.5,
+                fg = pal.text_primary
+            );
+        }
+        ElementKind::ActivityDecision | ElementKind::ChoicePseudo => {
+            let cx = x + w * 0.5;
+            let cy = y + h * 0.5;
+            let hw = w * 0.5;
+            let hh = h * 0.5;
+            let col = node.accent_override.as_deref().unwrap_or(pal.violet);
+            let pts = format!(
+                "{cx},{yt} {xr},{cy} {cx},{yb} {xl},{cy}",
+                yt = cy - hh,
+                xr = cx + hw,
+                yb = cy + hh,
+                xl = cx - hw
+            );
+            let _ = writeln!(
+                svg,
+                r#"<polygon points="{pts}" fill="url(#nodusCardGrad)" stroke="{col}" stroke-width="1.8" />"#
+            );
+        }
+        ElementKind::ActivityFork { .. } => {
+            let col = node.accent_override.as_deref().unwrap_or(pal.text_primary);
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="3" fill="{col}" />"#
+            );
+        }
+        ElementKind::StateNode {
+            entry_action,
+            do_activity,
+            exit_action,
+        } => {
+            let accent = node.accent_override.as_deref().unwrap_or(pal.cobalt);
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="12" fill="url(#nodusCardGrad)" stroke="{accent}" stroke-width="1.5" />
+<text x="{cx}" y="{ty}" text-anchor="middle" fill="{fg}" font-family="'Oswald', sans-serif" font-size="14" font-weight="600">{name}</text>
+<line x1="{x}" y1="{dy}" x2="{x2}" y2="{dy}" stroke="{div}" stroke-width="1" />"#,
+                cx = x + w * 0.5,
+                ty = y + 22.0,
+                fg = pal.text_primary,
+                dy = y + 32.0,
+                x2 = x + w,
+                div = pal.divider
+            );
+            let mut cy = y + 50.0;
+            for (prefix, val) in [
+                ("entry", entry_action),
+                ("do", do_activity),
+                ("exit", exit_action),
+            ] {
+                if let Some(txt) = val.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let e = esc(txt.trim());
+                    let _ = writeln!(
+                        svg,
+                        r#"<text x="{tx}" y="{cy}" fill="{sec}" font-family="'Iosevka', monospace" font-size="11">{prefix} / {e}</text>"#,
+                        tx = x + 12.0,
+                        sec = pal.text_secondary
+                    );
+                    cy += 16.0;
+                }
+            }
+        }
+        ElementKind::Component => {
+            let accent = node.accent_override.as_deref().unwrap_or(pal.cyan);
+            let _ = writeln!(
+                svg,
+                r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="url(#nodusCardGrad)" stroke="{accent}" stroke-width="1.5" />
+<rect x="{ix}" y="{iy}" width="12" height="14" fill="none" stroke="{accent}" stroke-width="1.3" />
+<rect x="{tx1}" y="{ty1}" width="6" height="4" fill="{bg}" stroke="{accent}" stroke-width="1.2" />
+<rect x="{tx1}" y="{ty2}" width="6" height="4" fill="{bg}" stroke="{accent}" stroke-width="1.2" />
+<text x="{cx}" y="{sy}" text-anchor="middle" fill="{cyan}" font-family="'Roboto Condensed', sans-serif" font-size="10.5">&lt;&lt;component&gt;&gt;</text>
+<text x="{cx}" y="{ny}" text-anchor="middle" fill="{fg}" font-family="'Oswald', sans-serif" font-size="14" font-weight="600">{name}</text>"#,
+                ix = x + w - 22.0,
+                iy = y + 10.0,
+                tx1 = x + w - 25.0,
+                ty1 = y + 12.0,
+                ty2 = y + 18.0,
+                bg = pal.card_top,
+                cx = x + w * 0.5,
+                sy = y + 26.0,
+                cyan = pal.cyan,
+                ny = y + 48.0,
+                fg = pal.text_primary
+            );
+        }
+        ElementKind::ArtifactNode => {
+            let accent = node.accent_override.as_deref().unwrap_or(pal.amber);
+            let fold = 12.0;
+            let pts = format!(
+                "{x},{y} {fx},{y} {x2},{fy} {x2},{y2} {x},{y2}",
+                fx = x + w - fold,
+                x2 = x + w,
+                fy = y + fold,
+                y2 = y + h
+            );
+            let _ = writeln!(
+                svg,
+                r#"<polygon points="{pts}" fill="url(#nodusCardGrad)" stroke="{accent}" stroke-width="1.4" />
+<polyline points="{fx},{y} {fx},{fy} {x2},{fy}" fill="none" stroke="{accent}" stroke-width="1.1" />
+<text x="{cx}" y="{sy}" text-anchor="middle" fill="{muted}" font-family="'Roboto Condensed', sans-serif" font-size="10.5">&lt;&lt;artifact&gt;&gt;</text>
+<text x="{cx}" y="{ny}" text-anchor="middle" fill="{fg}" font-family="'Oswald', sans-serif" font-size="14" font-weight="600">{name}</text>"#,
+                fx = x + w - fold,
+                fy = y + fold,
+                x2 = x + w,
+                cx = x + w * 0.5,
+                sy = y + 26.0,
+                muted = pal.text_muted,
+                ny = y + 46.0,
+                fg = pal.text_primary
+            );
+        }
+        ElementKind::DeploymentNode => {
+            let d = 9.0;
+            let accent = node.accent_override.as_deref().unwrap_or(pal.emerald);
+            let pts = format!(
+                "{x},{y1} {xd},{y} {x2},{y} {x2},{y2d} {x2d},{y2} {x},{y2}",
+                xd = x + d,
+                y1 = y + d,
+                x2 = x + w,
+                y2d = y + h - d,
+                x2d = x + w - d,
+                y2 = y + h
+            );
+            let _ = writeln!(
+                svg,
+                r#"<polygon points="{pts}" fill="url(#nodusCardGrad)" fill-opacity="0.72" stroke="{accent}" stroke-width="1.4" />
+<polyline points="{x},{y1} {x2d},{y1} {x2},{y} M {x2d},{y1} L {x2d},{y2}" fill="none" stroke="{accent}" stroke-width="1.1" />
+<text x="{tx}" y="{ty}" fill="{fg}" font-family="'Oswald', sans-serif" font-size="13.5" font-weight="600">&lt;&lt;node&gt;&gt; {name}</text>"#,
+                y1 = y + d,
+                x2 = x + w,
+                x2d = x + w - d,
+                y2 = y + h,
+                tx = x + 12.0,
+                ty = y + d + 20.0,
+                fg = pal.text_primary
+            );
+        }
         ElementKind::ArchiMate { concept } => {
             render_archimate_node_svg(svg, x, y, w, h, &name, el, *concept, pal, theme);
         }
@@ -983,14 +1169,14 @@ fn archi_layer_accent(layer: ArchiLayer) -> &'static str {
 
 fn archi_layer_classic_fill(concept: ArchiConcept) -> &'static str {
     match concept {
-        ArchiConcept::Grouping => "#F1F5F9",
-        ArchiConcept::Location => "#FFE8CC",
+        ArchiConcept::Grouping => "#F8FAFC",
+        ArchiConcept::Location => "#FFB973",
         _ => match concept.layer() {
-            ArchiLayer::Strategy => "#F5DEC4",
+            ArchiLayer::Strategy => "#F5DEAA",
             ArchiLayer::Business => "#FFFFB5",
             ArchiLayer::Application => "#B5FFFF",
             ArchiLayer::Technology => "#C9E7B7",
-            ArchiLayer::Physical => "#C9E7B7",
+            ArchiLayer::Physical => "#B8E3A3",
             ArchiLayer::Motivation => "#CCCCFF",
             ArchiLayer::Implementation => "#FFE0E0",
             ArchiLayer::Other => "#E2E8F0",
@@ -1037,7 +1223,7 @@ fn render_archimate_node_svg(
     };
     let fg = if classic { "#0F172A" } else { pal.text_primary };
     let sec = if classic { "#334155" } else { pal.text_muted };
-    let stroke = if classic { "#475569" } else { accent };
+    let stroke = if classic { "#334155" } else { accent };
     let aspect = concept.aspect();
 
     if concept == ArchiConcept::Grouping {
@@ -1055,32 +1241,96 @@ fn render_archimate_node_svg(
         return;
     }
 
-    let corner_path = match aspect {
-        ArchiAspect::Motivation => {
-            let c = 9.0;
-            Some(format!(
-                "{x0},{y} {x1},{y} {x2},{y1} {x2},{y2} {x1},{y3} {x0},{y3} {x},{y2} {x},{y1}",
-                x0 = x + c,
-                x1 = x + w - c,
-                x2 = x + w,
-                y1 = y + c,
-                y2 = y + h - c,
-                y3 = y + h
-            ))
-        }
-        _ => None,
-    };
-
-    if let Some(pts) = corner_path {
+    if concept == ArchiConcept::Meaning {
+        let cloud_d = ep_goal_cloud_path(x, y, w, h);
+        let _ = writeln!(
+            svg,
+            r#"<path d="{cloud_d}" fill="{fill}" stroke="{stroke}" stroke-width="1.4" />"#
+        );
+    } else if concept == ArchiConcept::Value {
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let _ = writeln!(
+            svg,
+            r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="{fill}" stroke="{stroke}" stroke-width="1.4" />"#,
+            rx = w * 0.5,
+            ry = h * 0.5
+        );
+    } else if matches!(concept, ArchiConcept::Representation | ArchiConcept::Deliverable) {
+        let wave_y = y + h - 8.0;
+        let _ = writeln!(
+            svg,
+            r#"<path d="M {x} {y} L {x2} {y} L {x2} {wy} Q {q1x} {q1y} {mx} {wy} T {x} {wy} Z" fill="{fill}" stroke="{stroke}" stroke-width="1.4" />"#,
+            x2 = x + w,
+            wy = wave_y,
+            q1x = x + w * 0.75,
+            q1y = wave_y + 8.0,
+            mx = x + w * 0.5
+        );
+    } else if concept == ArchiConcept::Artifact {
+        let fold = 12.0;
+        let pts = format!(
+            "{x},{y} {fx},{y} {x2},{fy} {x2},{y2} {x},{y2}",
+            fx = x + w - fold,
+            x2 = x + w,
+            fy = y + fold,
+            y2 = y + h
+        );
+        let _ = writeln!(
+            svg,
+            r#"<polygon points="{pts}" fill="{fill}" stroke="{stroke}" stroke-width="1.4" />
+<polyline points="{fx},{y} {fx},{fy} {x2},{fy}" fill="none" stroke="{stroke}" stroke-width="1.1" />"#,
+            fx = x + w - fold,
+            fy = y + fold,
+            x2 = x + w
+        );
+    } else if matches!(concept, ArchiConcept::Node | ArchiConcept::Device) {
+        let d = 7.0;
+        let pts = format!(
+            "{x},{yd} {xd},{y} {x2},{y} {x2},{y2d} {x2d},{y2} {x},{y2}",
+            yd = y + d,
+            xd = x + d,
+            x2 = x + w,
+            y2d = y + h - d,
+            x2d = x + w - d,
+            y2 = y + h
+        );
+        let _ = writeln!(
+            svg,
+            r#"<polygon points="{pts}" fill="{fill}" stroke="{stroke}" stroke-width="1.4" />
+<polyline points="{x},{yd} {x2d},{yd} {x2},{y} M {x2d},{yd} L {x2d},{y2}" fill="none" stroke="{stroke}" stroke-width="1" />"#,
+            yd = y + d,
+            x2 = x + w,
+            x2d = x + w - d,
+            y2 = y + h
+        );
+    } else if aspect == ArchiAspect::Motivation {
+        let c = 8.0;
+        let pts = format!(
+            "{x0},{y} {x1},{y} {x2},{y1} {x2},{y2} {x1},{y3} {x0},{y3} {x},{y2} {x},{y1}",
+            x0 = x + c,
+            x1 = x + w - c,
+            x2 = x + w,
+            y1 = y + c,
+            y2 = y + h - c,
+            y3 = y + h
+        );
         let _ = writeln!(
             svg,
             r#"<polygon points="{pts}" fill="{fill}" stroke="{stroke}" stroke-width="1.4" />"#,
         );
     } else {
-        let rx = if matches!(aspect, ArchiAspect::Behavior) {
+        let rx = if matches!(
+            concept,
+            ArchiConcept::BusinessService
+                | ArchiConcept::ApplicationService
+                | ArchiConcept::TechnologyService
+        ) {
+            (h * 0.45).min(22.0)
+        } else if matches!(aspect, ArchiAspect::Behavior) {
             10.0
         } else {
-            3.0
+            1.5
         };
         let fill_op = if concept.is_container_like() && !classic {
             "0.78"
@@ -1091,42 +1341,60 @@ fn render_archimate_node_svg(
             svg,
             r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}" fill-opacity="{fill_op}" stroke="{stroke}" stroke-width="1.4" />"#,
         );
+        if matches!(
+            concept,
+            ArchiConcept::BusinessObject | ArchiConcept::DataObject
+        ) {
+            let _ = writeln!(
+                svg,
+                r#"<line x1="{x}" y1="{by}" x2="{x2}" y2="{by}" stroke="{stroke}" stroke-width="1" />"#,
+                by = y + 11.0,
+                x2 = x + w
+            );
+        } else if concept == ArchiConcept::Contract {
+            let _ = writeln!(
+                svg,
+                r#"<line x1="{x}" y1="{t}" x2="{x2}" y2="{t}" stroke="{stroke}" stroke-width="1" />
+<line x1="{x}" y1="{b}" x2="{x2}" y2="{b}" stroke="{stroke}" stroke-width="1" />"#,
+                t = y + 10.0,
+                b = y + h - 10.0,
+                x2 = x + w
+            );
+        } else if concept == ArchiConcept::Product {
+            let _ = writeln!(
+                svg,
+                r#"<polyline points="{x},{by} {mx},{by} {mx},{y}" fill="none" stroke="{stroke}" stroke-width="1" />"#,
+                by = y + 10.0,
+                mx = x + w * 0.5
+            );
+        }
     }
 
-    if !classic {
+    let custom_stereo = el
+        .stereotype
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_hdr = concept.is_container_like() && (w >= 230.0 || h >= 120.0);
+    let tx = if is_hdr { x + 12.0 } else { x + w * 0.5 };
+    let anchor = if is_hdr { "start" } else { "middle" };
+
+    if let Some(st) = custom_stereo {
+        let st_esc = esc(st);
+        let sy = if is_hdr { y + 18.0 } else { y + h * 0.5 - 6.0 };
+        let ny = if is_hdr { y + 34.0 } else { y + h * 0.5 + 14.0 };
         let _ = writeln!(
             svg,
-            r#"<rect x="{x}" y="{y}" width="{w}" height="3" rx="1.5" fill="{accent}" />"#,
+            r#"<text x="{tx}" y="{sy}" text-anchor="{anchor}" fill="{sec}" font-family="'Roboto Condensed', sans-serif" font-size="10">&lt;&lt;{st_esc}&gt;&gt;</text>
+<text x="{tx}" y="{ny}" text-anchor="{anchor}" fill="{fg}" font-family="'Oswald', sans-serif" font-size="13.5" font-weight="600">{name}</text>"#
+        );
+    } else {
+        let ny = if is_hdr { y + 26.0 } else { y + h * 0.5 + 5.0 };
+        let _ = writeln!(
+            svg,
+            r#"<text x="{tx}" y="{ny}" text-anchor="{anchor}" fill="{fg}" font-family="'Oswald', sans-serif" font-size="13.5" font-weight="600">{name}</text>"#
         );
     }
-
-    let stereo = el.stereotype.as_deref().unwrap_or(concept.label());
-    let st_esc = esc(stereo);
-    let tx = if concept.is_container_like() {
-        x + 12.0
-    } else {
-        x + w * 0.5
-    };
-    let anchor = if concept.is_container_like() {
-        "start"
-    } else {
-        "middle"
-    };
-    let sy = if concept.is_container_like() {
-        y + 18.0
-    } else {
-        y + h * 0.5 - 6.0
-    };
-    let ny = if concept.is_container_like() {
-        y + 34.0
-    } else {
-        y + h * 0.5 + 14.0
-    };
-    let _ = writeln!(
-        svg,
-        r#"<text x="{tx}" y="{sy}" text-anchor="{anchor}" fill="{sec}" font-family="'Roboto Condensed', sans-serif" font-size="10">&lt;&lt;{st_esc}&gt;&gt;</text>
-<text x="{tx}" y="{ny}" text-anchor="{anchor}" fill="{fg}" font-family="'Oswald', sans-serif" font-size="14" font-weight="600">{name}</text>"#
-    );
 }
 
 fn ep_goal_cloud_path(x: f64, y: f64, w: f64, h: f64) -> String {
@@ -1204,6 +1472,7 @@ fn render_edge_svg(
             | RelationKind::Include
             | RelationKind::Extend
             | RelationKind::ReturnMessage
+            | RelationKind::ObjectFlow
             | RelationKind::MessageFlow
             | RelationKind::DataAssociation
             | RelationKind::EpAchieve
@@ -1440,7 +1709,17 @@ fn draw_arrowhead_svg(
     }
     if kind == RelationKind::ArchiAssociation {
         if rel.is_directed {
-            draw_open_arrow_svg(svg, from, tip, stroke);
+            let angle = (tip.y - from.y).atan2(tip.x - from.x);
+            let len = 9.0;
+            let spread = 0.45;
+            let p1x = tip.x - len * (angle - spread).cos();
+            let p1y = tip.y - len * (angle - spread).sin();
+            let _ = writeln!(
+                svg,
+                r#"<polyline points="{p1x},{p1y} {tx},{ty}" fill="none" stroke="{stroke}" stroke-width="1.6" />"#,
+                tx = tip.x,
+                ty = tip.y
+            );
         }
         return;
     }
@@ -1481,6 +1760,7 @@ fn draw_arrowhead_svg(
         | RelationKind::EpOutput
         | RelationKind::EpControl
         | RelationKind::EpSupply
+        | RelationKind::ArchiAssignment
         | RelationKind::ArchiTriggering
         | RelationKind::ArchiFlow => {
             let _ = writeln!(

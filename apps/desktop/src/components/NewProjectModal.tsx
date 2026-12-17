@@ -6,6 +6,7 @@ import type { DiagramKind, ProjectMode } from '../types/nodus';
 
 interface NewProjectModalProps {
   open: boolean;
+  defaultMode?: ProjectMode;
   onCreated: (
     name: string,
     path: string | null,
@@ -20,6 +21,7 @@ interface NewProjectModalProps {
 
 export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   open,
+  defaultMode = 'modeling',
   onCreated,
   onImportArchimate,
   onClose,
@@ -27,21 +29,23 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const { t } = useI18n();
   const [name, setName] = useState(t('newProject.defaultName'));
   const [description, setDescription] = useState('');
-  const [mode, setMode] = useState<ProjectMode>('modeling');
+  const [mode, setMode] = useState<ProjectMode>(defaultMode);
   const [template, setTemplate] = useState<'empty' | 'showcase'>('empty');
-  const [initialDiagram, setInitialDiagram] = useState<DiagramKind | 'none'>('class');
+  const [initialDiagram, setInitialDiagram] = useState<DiagramKind | 'none'>(
+    defaultMode === 'archimate' ? 'archimate_view' : 'class',
+  );
   const [customPath, setCustomPath] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setName(t('newProject.defaultName'));
       setDescription('');
-      setMode('modeling');
+      setMode(defaultMode);
       setTemplate('empty');
-      setInitialDiagram('class');
+      setInitialDiagram(defaultMode === 'archimate' ? 'archimate_view' : 'class');
       setCustomPath(null);
     }
-  }, [open, t]);
+  }, [open, defaultMode, t]);
 
   if (!open) return null;
 
@@ -195,6 +199,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     <option value="class">{t('newProject.initialClass')}</option>
                     <option value="use_case">{t('newProject.initialUseCase')}</option>
                     <option value="sequence">{t('newProject.initialSequence')}</option>
+                    <option value="activity">{t('newProject.initialActivity')}</option>
+                    <option value="state_machine">{t('newProject.initialStateMachine')}</option>
+                    <option value="component">{t('newProject.initialComponent')}</option>
                     <option value="bpmn">{t('newProject.initialBpmn')}</option>
                     <option value="eriksson_penker">{t('newProject.initialEp')}</option>
                   </>

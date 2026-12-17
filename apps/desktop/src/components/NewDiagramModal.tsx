@@ -30,7 +30,6 @@ export const NewDiagramModal: React.FC<NewDiagramModalProps> = ({
   const [name, setName] = useState('Class Diagram');
   const [ownerPkgId, setOwnerPkgId] = useState<string>('');
   const [viewpoint, setViewpoint] = useState<ArchiViewpoint>('layered');
-  const [showAllNotations, setShowAllNotations] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -42,22 +41,16 @@ export const NewDiagramModal: React.FC<NewDiagramModalProps> = ({
       setName(info?.defaultName ?? 'Diagram');
       setOwnerPkgId(packages[0]?.id ?? '');
       setViewpoint('layered');
-      setShowAllNotations(false);
     }
   }, [open, initialKind, projectMode, packages, locale]);
 
   if (!open) return null;
 
   const activeInfo = catalog.find((d) => d.kind === selectedKind) ?? catalog[0]!;
-  const allGroups: Array<'ArchiMate 3.2' | 'UML 2.5' | 'BPMN 2.0' | 'Business Modeling'> =
+  const groups: Array<'ArchiMate 3.2' | 'UML 2.5' | 'BPMN 2.0' | 'Business Modeling'> =
     projectMode === 'archimate'
-      ? showAllNotations
-        ? ['ArchiMate 3.2', 'UML 2.5', 'BPMN 2.0', 'Business Modeling']
-        : ['ArchiMate 3.2']
-      : showAllNotations
-        ? ['UML 2.5', 'BPMN 2.0', 'Business Modeling', 'ArchiMate 3.2']
-        : ['UML 2.5', 'BPMN 2.0', 'Business Modeling'];
-  const groups = allGroups;
+      ? ['ArchiMate 3.2']
+      : ['UML 2.5', 'BPMN 2.0', 'Business Modeling'];
 
   const handleSelectKind = (kind: DiagramKind) => {
     const prevDefault = activeInfo.defaultName;
@@ -126,14 +119,6 @@ export const NewDiagramModal: React.FC<NewDiagramModalProps> = ({
                   })}
               </div>
             ))}
-            <button
-              type="button"
-              className="pill-btn"
-              style={{ width: '100%', justifyContent: 'center', marginTop: 6, fontSize: 10.5 }}
-              onClick={() => setShowAllNotations((v) => !v)}
-            >
-              {showAllNotations ? t('archi.filterModeNotations') : t('archi.showAllNotations')}
-            </button>
           </div>
 
           <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -267,6 +252,51 @@ const DiagramMiniPreview: React.FC<{ kind: DiagramKind }> = ({ kind }) => {
           <line x1="61" y1="54" x2="161" y2="54" stroke="#94A3B8" strokeWidth="1.4" />
           <line x1="163" y1="74" x2="263" y2="74" stroke="#94A3B8" strokeWidth="1.4" />
           <line x1="265" y1="94" x2="63" y2="94" stroke="#94A3B8" strokeWidth="1.2" strokeDasharray="4 3" />
+        </svg>
+      );
+    case 'activity':
+      return (
+        <svg width="320" height="120" viewBox="0 0 320 120">
+          <circle cx="42" cy="60" r="8" fill="#E2E8F0" />
+          <rect x="74" y="42" width="74" height="36" rx="14" fill="#141924" stroke="#4F8CFF" strokeWidth="1.4" />
+          <text x="111" y="64" textAnchor="middle" fill="#F1F5F9" fontSize="10">Validate</text>
+          <polygon points="184,44 200,60 184,76 168,60" fill="#141924" stroke="#F59E0B" strokeWidth="1.5" />
+          <rect x="220" y="42" width="54" height="36" rx="14" fill="#141924" stroke="#34D399" strokeWidth="1.4" />
+          <text x="247" y="64" textAnchor="middle" fill="#F1F5F9" fontSize="10">Ship</text>
+          <circle cx="294" cy="60" r="9" fill="none" stroke="#E2E8F0" strokeWidth="1.5" />
+          <circle cx="294" cy="60" r="5" fill="#E2E8F0" />
+          <line x1="50" y1="60" x2="74" y2="60" stroke="#64748B" strokeWidth="1.3" />
+          <line x1="148" y1="60" x2="168" y2="60" stroke="#64748B" strokeWidth="1.3" />
+          <line x1="200" y1="60" x2="220" y2="60" stroke="#64748B" strokeWidth="1.3" />
+          <line x1="274" y1="60" x2="285" y2="60" stroke="#64748B" strokeWidth="1.3" />
+        </svg>
+      );
+    case 'state_machine':
+      return (
+        <svg width="320" height="120" viewBox="0 0 320 120">
+          <circle cx="38" cy="60" r="8" fill="#E2E8F0" />
+          <rect x="70" y="34" width="84" height="52" rx="10" fill="#141924" stroke="#38BDF8" strokeWidth="1.4" />
+          <line x1="70" y1="54" x2="154" y2="54" stroke="#232938" />
+          <text x="112" y="48" textAnchor="middle" fill="#F1F5F9" fontSize="10" fontWeight="600">Draft</text>
+          <text x="112" y="72" textAnchor="middle" fill="#94A3B8" fontSize="8">entry / init()</text>
+          <rect x="192" y="34" width="84" height="52" rx="10" fill="#141924" stroke="#34D399" strokeWidth="1.4" />
+          <line x1="192" y1="54" x2="276" y2="54" stroke="#232938" />
+          <text x="234" y="48" textAnchor="middle" fill="#F1F5F9" fontSize="10" fontWeight="600">Paid</text>
+          <text x="234" y="72" textAnchor="middle" fill="#94A3B8" fontSize="8">do / capture</text>
+          <line x1="46" y1="60" x2="70" y2="60" stroke="#64748B" strokeWidth="1.3" />
+          <line x1="154" y1="60" x2="192" y2="60" stroke="#94A3B8" strokeWidth="1.4" />
+        </svg>
+      );
+    case 'component':
+      return (
+        <svg width="320" height="120" viewBox="0 0 320 120">
+          <rect x="26" y="24" width="124" height="72" rx="4" fill="#10141D" stroke="#4F8CFF" strokeWidth="1.4" />
+          <text x="88" y="44" textAnchor="middle" fill="#60A5FA" fontSize="8">«component»</text>
+          <text x="88" y="64" textAnchor="middle" fill="#F1F5F9" fontSize="11" fontWeight="600">OrderService</text>
+          <rect x="182" y="24" width="112" height="72" rx="4" fill="#10141D" stroke="#A78BFA" strokeWidth="1.4" />
+          <text x="238" y="44" textAnchor="middle" fill="#A78BFA" fontSize="8">«artifact»</text>
+          <text x="238" y="64" textAnchor="middle" fill="#F1F5F9" fontSize="11" fontWeight="600">orders.jar</text>
+          <line x1="150" y1="60" x2="182" y2="60" stroke="#94A3B8" strokeWidth="1.2" strokeDasharray="4 3" />
         </svg>
       );
     case 'bpmn':

@@ -553,6 +553,28 @@ pub enum ElementKind {
         #[serde(default)]
         metric: Option<String>,
     },
+    ActivityInitial,
+    ActivityFinal,
+    ActivityAction,
+    ActivityDecision,
+    ActivityFork {
+        #[serde(default)]
+        horizontal: bool,
+    },
+    StateInitial,
+    StateFinal,
+    StateNode {
+        #[serde(default)]
+        entry_action: Option<String>,
+        #[serde(default)]
+        do_activity: Option<String>,
+        #[serde(default)]
+        exit_action: Option<String>,
+    },
+    ChoicePseudo,
+    Component,
+    ArtifactNode,
+    DeploymentNode,
     #[serde(rename = "archimate")]
     ArchiMate {
         concept: ArchiConcept,
@@ -587,6 +609,18 @@ impl ElementKind {
             ElementKind::EpProcess { .. } => "EP Process",
             ElementKind::EpResource { .. } => "EP Resource",
             ElementKind::EpGoal { .. } => "EP Goal",
+            ElementKind::ActivityInitial => "Initial Node",
+            ElementKind::ActivityFinal => "Activity Final",
+            ElementKind::ActivityAction => "Action",
+            ElementKind::ActivityDecision => "Decision / Merge",
+            ElementKind::ActivityFork { .. } => "Fork / Join",
+            ElementKind::StateInitial => "Initial Pseudostate",
+            ElementKind::StateFinal => "Final State",
+            ElementKind::StateNode { .. } => "State",
+            ElementKind::ChoicePseudo => "Choice",
+            ElementKind::Component => "Component",
+            ElementKind::ArtifactNode => "Artifact",
+            ElementKind::DeploymentNode => "Deployment Node",
             ElementKind::ArchiMate { concept } => concept.label(),
             ElementKind::SketchSticky { .. } => "Sticky Note",
             ElementKind::SketchGroup => "Sketch Group",
@@ -600,6 +634,7 @@ impl ElementKind {
                 | ElementKind::AbstractClass { .. }
                 | ElementKind::Interface { .. }
                 | ElementKind::Enum { .. }
+                | ElementKind::Component
         )
     }
 }
@@ -676,6 +711,10 @@ pub enum RelationKind {
     ReturnMessage,
     CreateMessage,
     DestroyMessage,
+    // UML Activity & State Machine
+    ControlFlow,
+    ObjectFlow,
+    Transition,
     // BPMN 2.0
     SequenceFlow,
     MessageFlow,
@@ -718,6 +757,9 @@ impl RelationKind {
             RelationKind::ReturnMessage => "Return Message",
             RelationKind::CreateMessage => "Create Message",
             RelationKind::DestroyMessage => "Destroy Message",
+            RelationKind::ControlFlow => "Control Flow",
+            RelationKind::ObjectFlow => "Object Flow",
+            RelationKind::Transition => "Transition",
             RelationKind::SequenceFlow => "Sequence Flow",
             RelationKind::MessageFlow => "Message Flow",
             RelationKind::DataAssociation => "Data Association",

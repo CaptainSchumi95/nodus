@@ -72,6 +72,30 @@ export const DIAGRAM_TYPE_CATALOG: DiagramTypeInfo[] = [
       'Visualizes chronological message exchanges across lifelines, activation bars, and alt / opt / loop combined fragments.',
   },
   {
+    kind: 'activity',
+    group: 'UML 2.5',
+    title: 'Activity Diagram',
+    defaultName: 'Activity Diagram',
+    description:
+      'Models workflows, actions, decisions, parallel fork/join bars, and swimlanes using UML 2.5 activity semantics.',
+  },
+  {
+    kind: 'state_machine',
+    group: 'UML 2.5',
+    title: 'State Machine Diagram',
+    defaultName: 'State Machine',
+    description:
+      'Captures lifecycle states with entry / do / exit behaviors, initial/final pseudostates, choice nodes, and guarded transitions.',
+  },
+  {
+    kind: 'component',
+    group: 'UML 2.5',
+    title: 'Component & Deployment',
+    defaultName: 'Component Diagram',
+    description:
+      'Models modular UML <<component>> subsystems, provided interfaces, deployment artifacts, and 3D physical/cloud nodes.',
+  },
+  {
     kind: 'bpmn',
     group: 'BPMN 2.0',
     title: 'BPMN Process Diagram',
@@ -113,6 +137,22 @@ export const RELATION_OPTIONS: Record<DiagramKind, RelationOption[]> = {
     { kind: 'return_message', label: 'Return', description: 'Reply message back to caller (dashed open arrow)' },
     { kind: 'create_message', label: 'Create', description: 'Instantiates target participant' },
     { kind: 'destroy_message', label: 'Destroy', description: 'Terminates target participant' },
+  ],
+  activity: [
+    { kind: 'control_flow', label: 'Control Flow', description: 'Directed control flow between actions, decisions, and forks' },
+    { kind: 'object_flow', label: 'Object Flow', description: 'Dashed data/object transfer flow between actions' },
+    { kind: 'note_link', label: 'Note Link', description: 'Attaches a Note annotation' },
+  ],
+  state_machine: [
+    { kind: 'transition', label: 'Transition', description: 'Event-triggered or guarded transition between states' },
+    { kind: 'note_link', label: 'Note Link', description: 'Attaches a Note annotation' },
+  ],
+  component: [
+    { kind: 'dependency', label: 'Dependency', description: 'Usage or deployment dependency (dashed arrow)' },
+    { kind: 'realization', label: 'Realization', description: 'Component implements an Interface contract' },
+    { kind: 'association', label: 'Association', description: 'Structural connector between components/nodes' },
+    { kind: 'composition', label: 'Composition', description: 'Strict part ownership' },
+    { kind: 'note_link', label: 'Note Link', description: 'Attaches a Note annotation' },
   ],
   bpmn: [
     { kind: 'sequence_flow', label: 'Sequence Flow', description: 'Control-flow order between tasks, gateways, and events' },
@@ -274,6 +314,119 @@ export function getDockTools(kind: DiagramKind): ToolSpec[] {
           description: 'Place a documentation Note',
           accent: '#F59E0B',
           hint: 'NOTE · Click on canvas to place · Esc to cancel',
+        },
+      ];
+    case 'activity':
+      return [
+        {
+          tool: 'create_activity_initial',
+          label: 'Initial Node',
+          shortLabel: 'Initial',
+          description: 'Activity start filled circle',
+          accent: '#34D399',
+          hint: 'INITIAL NODE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_activity_action',
+          label: 'Action',
+          shortLabel: 'Action',
+          description: 'Executable activity action step',
+          accent: '#4F8CFF',
+          hint: 'ACTION · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_activity_decision',
+          label: 'Decision',
+          shortLabel: 'Decision',
+          description: 'Decision / Merge diamond branch',
+          accent: '#A78BFA',
+          hint: 'DECISION · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_activity_fork',
+          label: 'Fork / Join',
+          shortLabel: 'Fork',
+          description: 'Concurrent synchronization bar',
+          accent: '#38BDF8',
+          hint: 'FORK / JOIN · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_activity_final',
+          label: 'Activity Final',
+          shortLabel: 'Final',
+          description: 'Activity termination bullseye',
+          accent: '#F87171',
+          hint: 'ACTIVITY FINAL · Click on canvas to place · Esc to cancel',
+        },
+      ];
+    case 'state_machine':
+      return [
+        {
+          tool: 'create_state_initial',
+          label: 'Initial State',
+          shortLabel: 'Initial',
+          description: 'Initial pseudostate filled dot',
+          accent: '#34D399',
+          hint: 'INITIAL STATE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_state_node',
+          label: 'State',
+          shortLabel: 'State',
+          description: 'State with entry / do / exit compartment',
+          accent: '#4F8CFF',
+          hint: 'STATE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_choice_pseudo',
+          label: 'Choice',
+          shortLabel: 'Choice',
+          description: 'Dynamic conditional branch diamond',
+          accent: '#A78BFA',
+          hint: 'CHOICE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_state_final',
+          label: 'Final State',
+          shortLabel: 'Final',
+          description: 'Final state bullseye node',
+          accent: '#F87171',
+          hint: 'FINAL STATE · Click on canvas to place · Esc to cancel',
+        },
+      ];
+    case 'component':
+      return [
+        {
+          tool: 'create_component',
+          label: 'Component',
+          shortLabel: 'Component',
+          description: 'Modular UML <<component>> subsystem',
+          accent: '#38BDF8',
+          hint: 'COMPONENT · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_interface',
+          label: 'Interface',
+          shortLabel: 'Interface',
+          description: 'Provided / required <<interface>>',
+          accent: '#38BDF8',
+          hint: 'INTERFACE · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_artifact_node',
+          label: 'Artifact',
+          shortLabel: 'Artifact',
+          description: 'Deployable binary / JAR / container',
+          accent: '#F59E0B',
+          hint: 'ARTIFACT · Click on canvas to place · Esc to cancel',
+        },
+        {
+          tool: 'create_deployment_node',
+          label: 'Deployment Node',
+          shortLabel: 'Node',
+          description: '3D hardware or cloud runtime container',
+          accent: '#34D399',
+          hint: 'DEPLOYMENT NODE · Click on canvas to place · Esc to cancel',
         },
       ];
     case 'bpmn':
@@ -543,6 +696,53 @@ export function getPaletteSections(kind: DiagramKind): PaletteSection[] {
               description: 'Optional conditional fragment',
               accent: '#A78BFA',
               hint: 'OPT FRAGMENT · Click on canvas to place · Esc to cancel',
+            },
+          ],
+        },
+        linkSection,
+        { title: 'Common', items: [noteItem] },
+      ];
+    case 'activity':
+      return [
+        {
+          title: 'Activity Nodes',
+          items: [
+            ...getDockTools('activity'),
+            {
+              tool: 'create_bpmn_lane',
+              label: 'Activity Partition',
+              shortLabel: 'Lane',
+              description: 'Swimlane partition dividing actor responsibilities',
+              accent: '#94A3B8',
+              hint: 'PARTITION · Click on canvas to place · Esc to cancel',
+            },
+          ],
+        },
+        linkSection,
+        { title: 'Common', items: [noteItem] },
+      ];
+    case 'state_machine':
+      return [
+        {
+          title: 'States & Pseudostates',
+          items: getDockTools('state_machine'),
+        },
+        linkSection,
+        { title: 'Common', items: [noteItem] },
+      ];
+    case 'component':
+      return [
+        {
+          title: 'Components & Nodes',
+          items: [
+            ...getDockTools('component'),
+            {
+              tool: 'create_package_node',
+              label: 'Subsystem Package',
+              shortLabel: 'Package',
+              description: 'Package container grouping components',
+              accent: '#94A3B8',
+              hint: 'PACKAGE · Click on canvas to place · Esc to cancel',
             },
           ],
         },

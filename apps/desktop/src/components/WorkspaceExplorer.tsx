@@ -17,6 +17,7 @@ import {
 import { ARCHI_CONCEPT_MAP, ARCHI_LAYERS, ARCHI_LAYER_MAP } from '../canvas/archimate';
 import { formatAttrText, formatOpText } from '../canvas/shapes';
 import { useI18n } from '../i18n';
+import { getLocalizedArchiRelationLabel } from '../i18n/palette';
 import type {
   ArchiLayer,
   Diagram,
@@ -28,9 +29,12 @@ import type {
   ViewMode,
   VisualDiffReport,
 } from '../types/nodus';
+import { renderDiagramIcon } from '../utils/diagramMeta';
+import { ArchiConceptIcon } from './ArchiConceptIcon';
+import { RelationGlyph } from './RelationGlyph';
 import { ResizeHandle } from './ResizeHandle';
 
-export type ExplorerTab = 'model' | 'files';
+export type ExplorerTab = 'model' | 'diagrams' | 'files';
 
 interface WorkspaceExplorerProps {
   collapsed: boolean;
@@ -56,6 +60,7 @@ interface WorkspaceExplorerProps {
   onChangeDiffRefs: (baseRef: string, headRef: string) => void;
   onSelectDiagram: (id: string) => void;
   onSelectElement: (elementId: string) => void;
+  onSelectRelation?: (relationId: string) => void;
   onRunScript: (relPath: string) => void;
   onOpenWorkspace: () => void;
   onNewProject: () => void;
@@ -91,6 +96,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   onChangeDiffRefs,
   onSelectDiagram,
   onSelectElement,
+  onSelectRelation,
   onRunScript,
   onOpenWorkspace,
   onNewProject,
@@ -318,16 +324,24 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             {tab === 'model' ? (
               <Layers size={14} color="var(--accent-cobalt)" />
+            ) : tab === 'diagrams' ? (
+              <LayoutTemplate size={14} color="#38BDF8" />
             ) : (
               <Folder size={14} color="#38BDF8" />
             )}
-            <span>{tab === 'model' ? t('explorer.modelTitle') : t('explorer.filesTitle')}</span>
+            <span>
+              {tab === 'model'
+                ? t('explorer.modelTitle')
+                : tab === 'diagrams'
+                  ? t('explorer.diagramsTitle')
+                  : t('explorer.filesTitle')}
+            </span>
           </span>
         ) : (
           <span>{t('explorer.title')}</span>
         )}
         <div style={{ display: 'flex', gap: 2 }}>
-          {(!dedicatedMode || tab === 'model') && (
+          {(!dedicatedMode || tab === 'model' || tab === 'diagrams') && (
             <>
               <button type="button" className="dock-btn" onClick={onNewProject} title={t('topbar.newProject')}>
                 <FilePlus2 size={13} />
@@ -400,96 +414,157 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
             </div>
 
             {isArchiMode ? (
-              ARCHI_LAYERS.map((lMeta) => {
-                const els = elementsByArchiLayer.get(lMeta.layer) ?? [];
-                const pkgKey = `archi-layer:${lMeta.layer}`;
-                const isOpen = !collapsedPkgs.has(pkgKey);
-                return (
-                  <div key={pkgKey}>
-                    <div
-                      className="tree-row"
-                      style={{ fontWeight: 600, color: '#CBD5E1' }}
-                      onClick={() => togglePkg(pkgKey)}
-                    >
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                        {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                        <Layers size={12} color={lMeta.accent} />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {locale === 'sk' ? lMeta.labelSk : lMeta.labelEn}
+              <>
+                {ARCHI_LAYERS.map((lMeta) => {
+                  const els = elementsByArchiLayer.get(lMeta.layer) ?? [];
+                  const pkgKey = `archi-layer:${lMeta.layer}`;
+                  const isOpen = !collapsedPkgs.has(pkgKey);
+                  return (
+                    <div key={pkgKey}>
+                      <div
+                        className="tree-row"
+                        style={{ fontWeight: 600, color: '#CBD5E1' }}
+                        onClick={() => togglePkg(pkgKey)}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          <Layers size={12} color={lMeta.accent} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {locale === 'sk' ? lMeta.labelSk : lMeta.labelEn}
+                          </span>
                         </span>
-                      </span>
-                      <span className="mono" style={{ fontSize: 10, color: '#64748B' }}>
-                        {els.length}
-                      </span>
-                    </div>
+                        <span className="mono" style={{ fontSize: 10, color: '#64748B' }}>
+                          {els.length}
+                        </span>
+                      </div>
 
-                    {isOpen && (
-                      <div style={{ paddingLeft: 12, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                        {els.length === 0 ? (
-                          <div style={{ fontSize: 11, color: '#64748B', padding: '2px 8px' }}>
-                            {t('explorer.emptyPackage')}
-                          </div>
-                        ) : (
-                          els.map((el) => {
-                            const badge = elementBadge(el);
-                            const isUnused = !placedElementIds.has(el.id);
-                            return (
-                              <div
-                                key={el.id}
-                                draggable
-                                onDragStart={(e) => {
-                                  e.dataTransfer.setData('application/x-nodus-element', el.id);
-                                }}
-                                onClick={() => onSelectElement(el.id)}
-                                onContextMenu={(e) => {
-                                  e.preventDefault();
-                                  onElementContextMenu(el, e.clientX, e.clientY);
-                                }}
-                                className="tree-row"
-                                style={{ padding: '4px 6px' }}
-                                title={
-                                  isUnused
-                                    ? `${t('explorer.elementHint')} · ${t('archi.unusedInViews')}`
-                                    : t('explorer.elementHint')
-                                }
-                              >
-                                <span style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                  <span
-                                    className="type-badge"
-                                    style={{ background: badge.bg, color: badge.fg }}
-                                  >
-                                    {badge.text}
+                      {isOpen && (
+                        <div style={{ paddingLeft: 12, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          {els.length === 0 ? (
+                            <div style={{ fontSize: 11, color: '#64748B', padding: '2px 8px' }}>
+                              {t('explorer.emptyPackage')}
+                            </div>
+                          ) : (
+                            els.map((el) => {
+                              const badge = elementBadge(el);
+                              const isUnused = !placedElementIds.has(el.id);
+                              return (
+                                <div
+                                  key={el.id}
+                                  draggable
+                                  onDragStart={(e) => {
+                                    e.dataTransfer.setData('application/x-nodus-element', el.id);
+                                  }}
+                                  onClick={() => onSelectElement(el.id)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    onElementContextMenu(el, e.clientX, e.clientY);
+                                  }}
+                                  className="tree-row"
+                                  style={{ padding: '4px 6px' }}
+                                  title={
+                                    isUnused
+                                      ? `${t('explorer.elementHint')} · ${t('archi.unusedInViews')}`
+                                      : t('explorer.elementHint')
+                                  }
+                                >
+                                  <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                    {el.kind.type === 'archimate' ? (
+                                      <ArchiConceptIcon concept={el.kind.data.concept} size={13} color={lMeta.accent} />
+                                    ) : (
+                                      <span className="type-badge" style={{ background: badge.bg, color: badge.fg }}>
+                                        {badge.text}
+                                      </span>
+                                    )}
+                                    <span
+                                      style={{
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                        color: isUnused ? '#94A3B8' : undefined,
+                                        fontStyle: isUnused ? 'italic' : undefined,
+                                      }}
+                                    >
+                                      {el.name}
+                                    </span>
                                   </span>
-                                  <span
-                                    style={{
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                      whiteSpace: 'nowrap',
-                                      color: isUnused ? '#94A3B8' : undefined,
-                                      fontStyle: isUnused ? 'italic' : undefined,
-                                    }}
-                                  >
-                                    {el.name}
+                                  {isUnused && (
+                                    <span
+                                      className="mono"
+                                      style={{ fontSize: 9, color: '#64748B' }}
+                                      title={t('archi.unusedInViews')}
+                                    >
+                                      ○
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Archi Relations Folder */}
+                {(() => {
+                  const allRels = Object.values(project.relations).filter((r) => {
+                    const q = filter.trim().toLowerCase();
+                    if (!q) return true;
+                    const sn = project.elements[r.source_id]?.name.toLowerCase() ?? '';
+                    const tn = project.elements[r.target_id]?.name.toLowerCase() ?? '';
+                    return sn.includes(q) || tn.includes(q) || r.kind.includes(q);
+                  });
+                  const relOpen = !collapsedPkgs.has('archi-folder:relations');
+                  return (
+                    <div>
+                      <div
+                        className="tree-row"
+                        style={{ fontWeight: 600, color: '#CBD5E1' }}
+                        onClick={() => togglePkg('archi-folder:relations')}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {relOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          <Folder size={12} color="#38BDF8" />
+                          <span>{t('explorer.relationsFolder')}</span>
+                        </span>
+                        <span className="mono" style={{ fontSize: 10, color: '#64748B' }}>
+                          {allRels.length}
+                        </span>
+                      </div>
+                      {relOpen && (
+                        <div style={{ paddingLeft: 12, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          {allRels.slice(0, 80).map((r) => {
+                            const sn = project.elements[r.source_id]?.name ?? '?';
+                            const tn = project.elements[r.target_id]?.name ?? '?';
+                            const lbl = getLocalizedArchiRelationLabel(locale, r.kind);
+                            return (
+                              <button
+                                key={r.id}
+                                type="button"
+                                className="tree-row"
+                                style={{ width: '100%', background: 'transparent', border: 'none', padding: '3px 6px' }}
+                                onClick={() =>
+                                  onSelectRelation ? onSelectRelation(r.id) : onSelectElement(r.source_id)
+                                }
+                                title={`${sn} — ${lbl} → ${tn}`}
+                              >
+                                <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                  <RelationGlyph kind={r.kind} color="#38BDF8" />
+                                  <span style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {sn} → {tn}
                                   </span>
                                 </span>
-                                {isUnused && (
-                                  <span
-                                    className="mono"
-                                    style={{ fontSize: 9, color: '#64748B' }}
-                                    title={t('archi.unusedInViews')}
-                                  >
-                                    ○
-                                  </span>
-                                )}
-                              </div>
+                              </button>
                             );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </>
             ) : (
               packages.map((pkg) => {
               const els = elementsByPackage.get(pkg.id) ?? [];
@@ -667,6 +742,57 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               ))
             )}
           </div>
+        </div>
+      ) : tab === 'diagrams' ? (
+        <div className="panel-scroll" style={{ gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span className="section-label" style={{ marginBottom: 0 }}>
+              {t('explorer.diagrams', { count: diagrams.length })}
+            </span>
+            <button
+              type="button"
+              className="pill-btn primary"
+              style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+              onClick={onNewDiagram}
+            >
+              <Plus size={11} />
+              <span>{t('explorer.createDiagram')}</span>
+            </button>
+          </div>
+          {diagrams.length === 0 ? (
+            <div style={{ fontSize: 12, color: '#64748B', padding: '12px 2px' }}>
+              {t('explorer.noDiagrams')}
+            </div>
+          ) : (
+            diagrams.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                className={`tree-row ${activeDiagram?.id === d.id ? 'active' : ''}`}
+                style={{
+                  width: '100%',
+                  background: activeDiagram?.id === d.id ? undefined : 'transparent',
+                  border: 'none',
+                  padding: '6px 8px',
+                }}
+                onClick={() => onSelectDiagram(d.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onDiagramContextMenu(d, e.clientX, e.clientY);
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                  {renderDiagramIcon(d.kind, 13)}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {d.name}
+                  </span>
+                </span>
+                <span className="mono" style={{ fontSize: 9.5, color: '#64748B' }}>
+                  {d.nodes.length}
+                </span>
+              </button>
+            ))
+          )}
         </div>
       ) : (
         <div className="panel-scroll">

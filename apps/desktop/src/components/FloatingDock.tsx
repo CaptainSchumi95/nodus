@@ -1,47 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
-  Box,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Circle,
-  Cloud,
-  Columns,
-  Database,
-  Diamond,
-  Folder,
   GitCommitHorizontal,
-  Hand,
-  Hexagon,
   LayoutGrid,
   Maximize2,
-  MousePointer2,
-  Redo2,
+  Palette,
   Shapes,
-  Sparkles,
-  Square,
-  StickyNote,
-  Undo2,
-  User,
   Wand2,
   X,
 } from 'lucide-react';
-import {
-  ARCHI_CONCEPTS,
-  ARCHI_LAYERS,
-  ARCHI_LAYER_MAP,
-  allowsConceptInViewpoint,
-} from '../canvas/archimate';
+import { ARCHI_VIEWPOINTS } from '../canvas/archimate';
 import { useI18n } from '../i18n';
-import {
-  getLocalizedDockTools,
-  getLocalizedPaletteSections,
-  getLocalizedRelationOptions,
-  getLocalizedToolHint,
-} from '../i18n/palette';
+import { getLocalizedToolHint } from '../i18n/palette';
+import { useSettings } from '../settings/context';
 import type {
   ActiveTool,
-  ArchiLayer,
   ArchiViewpoint,
   DiagramKind,
   GitCommitInfo,
@@ -49,7 +23,6 @@ import type {
   ViewMode,
   WalkthroughStep,
 } from '../types/nodus';
-import { RelationGlyph } from './RelationGlyph';
 
 interface FloatingDockProps {
   diagramKind: DiagramKind;
@@ -58,9 +31,7 @@ interface FloatingDockProps {
   zenMode: boolean;
   activeTool: ActiveTool;
   connectRelationKind: RelationKind;
-  canUndo: boolean;
-  canRedo: boolean;
-  showGhosts: boolean;
+  paletteOpen: boolean;
   showLabels?: boolean;
   showToolHints?: boolean;
   commits: GitCommitInfo[];
@@ -70,9 +41,10 @@ interface FloatingDockProps {
   laserEnabled: boolean;
   xrayStats: { incoming: number; outgoing: number; warnings: number };
   onSelectTool: (tool: ActiveTool, relKind?: RelationKind) => void;
-  onUndo: () => void;
-  onRedo: () => void;
+  onTogglePalette: () => void;
+  onChangeViewpoint?: (vp: ArchiViewpoint | null) => void;
   onAutoLayout: () => void;
+  showGhosts: boolean;
   onToggleGhosts: () => void;
   onSelectCommitHead: (refStr: string) => void;
   onZenStep: (delta: number) => void;
@@ -88,9 +60,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   zenMode,
   activeTool,
   connectRelationKind,
-  canUndo,
-  canRedo,
-  showGhosts,
+  paletteOpen,
   showLabels = true,
   showToolHints = true,
   commits,
@@ -100,9 +70,10 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   laserEnabled,
   xrayStats,
   onSelectTool,
-  onUndo,
-  onRedo,
+  onTogglePalette,
+  onChangeViewpoint,
   onAutoLayout,
+  showGhosts,
   onToggleGhosts,
   onSelectCommitHead,
   onZenStep,
@@ -111,25 +82,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   onExitZen,
 }) => {
   const { locale, t } = useI18n();
-  const [linksOpen, setLinksOpen] = useState(false);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [archiLayerTab, setArchiLayerTab] = useState<ArchiLayer>('business');
-
-  useEffect(() => {
-    setLinksOpen(false);
-    setPaletteOpen(false);
-  }, [diagramKind, viewMode, zenMode]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setLinksOpen(false);
-        setPaletteOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  const { settings, updateSettings } = useSettings();
 
   if (zenMode) {
     const total = Math.max(1, walkthrough.length);
@@ -202,7 +155,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
     );
   }
 
-  if (viewMode === 'archi_matrix') {
+  if (viewMode === 'archi_matrix' || viewMode === 'archi_visualiser') {
     return null;
   }
 
@@ -243,186 +196,28 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
     );
   }
 
-  const dockTools = getLocalizedDockTools(locale, diagramKind);
-  const relOptions = getLocalizedRelationOptions(locale, diagramKind);
-  const paletteSections = getLocalizedPaletteSections(locale, diagramKind);
   const toolHint = getLocalizedToolHint(locale, diagramKind, activeTool, connectRelationKind);
   const lblClass = showLabels ? '' : 'no-label';
+  const isArchi = diagramKind === 'archimate_view' || diagramKind === 'archimate_sketch';
 
   return (
     <>
-      {((showToolHints && toolHint && !linksOpen && !paletteOpen) || linksOpen || paletteOpen) && (
+      {showToolHints && toolHint && (
         <div className="sheet-anchor">
-          {showToolHints && toolHint && !linksOpen && !paletteOpen && (
-            <div className="tool-hint-pill">
-              <span className="mono" style={{ color: '#38BDF8' }}>
-                {toolHint}
-              </span>
-              <button
-                type="button"
-                className="dock-btn"
-                style={{ width: 18, height: 18 }}
-                onClick={() => onSelectTool('select')}
-                title={t('dock.cancelTool')}
-              >
-                <X size={11} />
-              </button>
-            </div>
-          )}
-
-          {linksOpen && (
-            <div className="palette-sheet" style={{ width: 'min(420px, calc((100% - 28px) / var(--ui-scale, 1)))', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span className="section-label" style={{ marginBottom: 0 }}>
-                  {t('dock.connectorHeader')}
-                </span>
-                <button type="button" className="dock-btn" style={{ width: 22, height: 22 }} onClick={() => setLinksOpen(false)}>
-                  <X size={12} />
-                </button>
-              </div>
-              {relOptions.map((opt) => {
-                const isAct = activeTool === 'connect' && connectRelationKind === opt.kind;
-                return (
-                  <button
-                    key={opt.kind}
-                    type="button"
-                    className={`palette-item ${isAct ? 'active' : ''}`}
-                    onClick={() => {
-                      onSelectTool('connect', opt.kind);
-                      setLinksOpen(false);
-                    }}
-                  >
-                    <RelationGlyph kind={opt.kind} color={isAct ? 'var(--accent-cobalt)' : '#94A3B8'} />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>{opt.label}</div>
-                      <div style={{ fontSize: 11, color: '#94A3B8' }}>{opt.description}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {paletteOpen && (
-            <div className="palette-sheet">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span className="section-label" style={{ marginBottom: 0, color: '#F1F5F9' }}>
-                  {t('dock.paletteHeader', { kind: diagramKind.replace('_', ' ').toUpperCase() })}
-                </span>
-                <button type="button" className="dock-btn" style={{ width: 22, height: 22 }} onClick={() => setPaletteOpen(false)}>
-                  <X size={12} />
-                </button>
-              </div>
-
-              {diagramKind === 'archimate_view' ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div className="archi-palette-tabs">
-                    {ARCHI_LAYERS.map((l) => (
-                      <button
-                        key={l.layer}
-                        type="button"
-                        className={`archi-palette-tab ${archiLayerTab === l.layer ? 'active' : ''}`}
-                        onClick={() => setArchiLayerTab(l.layer)}
-                        style={
-                          archiLayerTab === l.layer
-                            ? { borderColor: l.accent, color: l.accent }
-                            : undefined
-                        }
-                      >
-                        <span className="archi-layer-dot" style={{ background: l.accent }} />
-                        <span>{locale === 'sk' ? l.labelSk : l.labelEn}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="palette-grid">
-                    {ARCHI_CONCEPTS.filter((c) => c.layer === archiLayerTab).map((c) => {
-                      const tool: ActiveTool = `create_archi_${c.concept}`;
-                      const isAct = activeTool === tool;
-                      const allowed = allowsConceptInViewpoint(diagramViewpoint, c.concept);
-                      const accent = ARCHI_LAYER_MAP[c.layer].accent;
-                      return (
-                        <button
-                          key={c.concept}
-                          type="button"
-                          className={`palette-item ${isAct ? 'active' : ''}`}
-                          style={{ opacity: allowed ? 1 : 0.44 }}
-                          title={locale === 'sk' ? c.hintSk : c.hintEn}
-                          onClick={() => {
-                            onSelectTool(tool);
-                            setPaletteOpen(false);
-                          }}
-                        >
-                          <span className="archi-layer-dot" style={{ background: accent, width: 9, height: 9 }} />
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>
-                              {locale === 'sk' ? c.labelSk : c.labelEn}
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 10.5,
-                                color: '#64748B',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {locale === 'sk' ? c.hintSk : c.hintEn}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                paletteSections.map((sec) => (
-                  <div key={sec.title}>
-                    <div className="section-label">{sec.title}</div>
-                    <div className="palette-grid">
-                      {sec.items.map((item) => {
-                        const isAct =
-                          item.tool === 'connect'
-                            ? activeTool === 'connect' && connectRelationKind === item.relationKind
-                            : activeTool === item.tool;
-                        return (
-                          <button
-                            key={`${item.tool}-${item.relationKind ?? ''}`}
-                            type="button"
-                            className={`palette-item ${isAct ? 'active' : ''}`}
-                            onClick={() => {
-                              onSelectTool(item.tool, item.relationKind);
-                              setPaletteOpen(false);
-                            }}
-                          >
-                            {item.relationKind ? (
-                              <RelationGlyph kind={item.relationKind} color={isAct ? 'var(--accent-cobalt)' : '#94A3B8'} />
-                            ) : (
-                              renderToolIcon(item.tool, item.accent)
-                            )}
-                            <div style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: 12, fontWeight: 700, color: '#F1F5F9' }}>{item.label}</div>
-                              <div
-                                style={{
-                                  fontSize: 10.5,
-                                  color: '#64748B',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                                title={item.description}
-                              >
-                                {item.description}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+          <div className="tool-hint-pill">
+            <span className="mono" style={{ color: '#38BDF8' }}>
+              {toolHint}
+            </span>
+            <button
+              type="button"
+              className="dock-btn"
+              style={{ width: 18, height: 18 }}
+              onClick={() => onSelectTool('select')}
+              title={t('dock.cancelTool')}
+            >
+              <X size={11} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -430,138 +225,76 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         <div className="floating-dock">
           <button
             type="button"
-            className={`dock-tool ${lblClass} ${activeTool === 'select' ? 'active' : ''}`}
-            onClick={() => onSelectTool('select')}
-            title={t('dock.selectTitle')}
-          >
-            <MousePointer2 size={14} />
-            {showLabels && <span className="dock-tool-lbl">{t('dock.select')}</span>}
-          </button>
-          <button
-            type="button"
-            className={`dock-tool ${lblClass} ${activeTool === 'pan' ? 'active' : ''}`}
-            onClick={() => onSelectTool('pan')}
-            title={t('dock.panTitle')}
-          >
-            <Hand size={14} />
-            {showLabels && <span className="dock-tool-lbl">{t('dock.pan')}</span>}
-          </button>
-
-          <div className="dock-sep" />
-
-          {dockTools.map((toolItem) => (
-            <button
-              key={toolItem.tool}
-              type="button"
-              className={`dock-tool ${lblClass} ${activeTool === toolItem.tool ? 'active' : ''}`}
-              onClick={() => onSelectTool(toolItem.tool)}
-              title={`${toolItem.label} — ${toolItem.description}`}
-            >
-              {renderToolIcon(toolItem.tool, activeTool === toolItem.tool ? '#FFFFFF' : toolItem.accent)}
-              {showLabels && <span className="dock-tool-lbl">{toolItem.shortLabel}</span>}
-            </button>
-          ))}
-
-          <div className="dock-sep" />
-
-          <button
-            type="button"
-            className={`dock-tool ${lblClass} ${activeTool === 'connect' || linksOpen ? 'active' : ''}`}
-            onClick={() => {
-              setPaletteOpen(false);
-              setLinksOpen((o) => !o);
-            }}
-            title={t('dock.linksTitle')}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-              <RelationGlyph
-                kind={connectRelationKind}
-                color={activeTool === 'connect' ? '#FFFFFF' : '#94A3B8'}
-              />
-              <ChevronDown size={10} />
-            </div>
-            {showLabels && <span className="dock-tool-lbl">{t('dock.links')}</span>}
-          </button>
-
-          <button
-            type="button"
             className={`dock-tool ${lblClass} ${paletteOpen ? 'active' : ''}`}
-            onClick={() => {
-              setLinksOpen(false);
-              setPaletteOpen((o) => !o);
-            }}
+            onClick={onTogglePalette}
             title={t('dock.paletteTitle')}
           >
             <Shapes size={14} />
             {showLabels && <span className="dock-tool-lbl">{t('dock.palette')}</span>}
           </button>
 
-          <div className="dock-sep" />
+          <button
+            type="button"
+            className={`dock-tool ${lblClass}`}
+            onClick={onFitView}
+            title={t('dock.fitTitle')}
+          >
+            <Maximize2 size={14} />
+            {showLabels && <span className="dock-tool-lbl">{t('dock.fitBtn')}</span>}
+          </button>
 
-          <button type="button" className="dock-btn" disabled={!canUndo} onClick={onUndo} title={t('dock.undoTitle')}>
-            <Undo2 size={14} opacity={canUndo ? 1 : 0.35} />
-          </button>
-          <button type="button" className="dock-btn" disabled={!canRedo} onClick={onRedo} title={t('dock.redoTitle')}>
-            <Redo2 size={14} opacity={canRedo ? 1 : 0.35} />
-          </button>
-          <button type="button" className="dock-btn" onClick={onAutoLayout} title={t('dock.autoLayoutTitle')}>
+          <button
+            type="button"
+            className={`dock-tool ${lblClass}`}
+            onClick={onAutoLayout}
+            title={t('dock.autoLayoutTitle')}
+          >
             <LayoutGrid size={14} />
+            {showLabels && <span className="dock-tool-lbl">{t('dock.layoutBtn')}</span>}
           </button>
+
+          {isArchi && diagramKind === 'archimate_view' && onChangeViewpoint && (
+            <>
+              <div className="dock-sep" />
+              <select
+                className="dock-select"
+                value={diagramViewpoint ?? 'total'}
+                onChange={(e) => onChangeViewpoint((e.target.value || null) as ArchiViewpoint | null)}
+                title={t('archi.viewpoint')}
+              >
+                {ARCHI_VIEWPOINTS.map((vp) => (
+                  <option key={vp.id} value={vp.id}>
+                    {locale === 'sk' ? vp.labelSk : vp.labelEn}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {isArchi && (
+            <button
+              type="button"
+              className={`dock-tool ${lblClass} ${settings.archimateColorStyle === 'archi_classic' ? 'active' : ''}`}
+              onClick={() =>
+                updateSettings({
+                  archimateColorStyle:
+                    settings.archimateColorStyle === 'archi_classic' ? 'nodus_dark' : 'archi_classic',
+                })
+              }
+              title={t('settings.appearance.archiStyleDesc')}
+            >
+              <Palette size={13} />
+              {showLabels && (
+                <span className="dock-tool-lbl">
+                  {settings.archimateColorStyle === 'archi_classic'
+                    ? t('settings.appearance.archiClassic')
+                    : t('settings.appearance.archiNodusDark')}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       </div>
     </>
   );
 };
-
-function renderToolIcon(tool: ActiveTool, color: string): React.ReactNode {
-  if (tool === 'magic_connect') {
-    return <Sparkles size={14} color={color} />;
-  }
-  if (tool === 'create_sketch_sticky') {
-    return <StickyNote size={14} color={color} />;
-  }
-  if (tool === 'create_sketch_group') {
-    return <Folder size={14} color={color} />;
-  }
-  switch (tool) {
-    case 'create_package_node':
-    case 'create_bpmn_pool':
-      return <Folder size={14} color={color} />;
-    case 'create_interface':
-    case 'create_use_case':
-    case 'create_bpmn_start':
-    case 'create_bpmn_intermediate':
-    case 'create_bpmn_end':
-    case 'create_bpmn_boundary_error':
-      return <Circle size={14} color={color} />;
-    case 'create_enum':
-      return <Hexagon size={14} color={color} />;
-    case 'create_note':
-      return <StickyNote size={14} color={color} />;
-    case 'create_actor':
-    case 'create_lifeline_actor':
-    case 'create_ep_people':
-      return <User size={14} color={color} />;
-    case 'create_bpmn_gateway_xor':
-    case 'create_bpmn_gateway_and':
-    case 'create_bpmn_gateway_or':
-      return <Diamond size={14} color={color} />;
-    case 'create_bpmn_datastore':
-    case 'create_lifeline_db':
-      return <Database size={14} color={color} />;
-    case 'create_bpmn_lane':
-      return <Columns size={14} color={color} />;
-    case 'create_ep_goal':
-      return <Cloud size={14} color={color} />;
-    case 'create_boundary':
-    case 'create_fragment_alt':
-    case 'create_fragment_opt':
-    case 'create_fragment_loop':
-    case 'create_ep_info':
-    case 'create_ep_physical':
-    case 'create_ep_rule':
-      return <Square size={14} color={color} />;
-    default:
-      return <Box size={14} color={color} />;
-  }
-}

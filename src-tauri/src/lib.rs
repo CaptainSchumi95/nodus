@@ -91,6 +91,8 @@ pub fn run() {
             commands::undo_last_ai_batch,
             commands::open_workspace,
             commands::create_workspace,
+            commands::list_known_workspaces,
+            commands::delete_workspace,
             commands::reset_showcase,
             commands::get_diagram_dsl,
             commands::apply_diagram_dsl,

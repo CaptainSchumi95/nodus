@@ -126,14 +126,14 @@ pub fn build_archimate_showcase_project() -> Project {
     place(&mut v_layered, ac_aml, 520.0, 210.0, 184.0, 62.0);
     place(&mut v_layered, ac_core, 750.0, 210.0, 184.0, 62.0);
     place(&mut v_layered, do_kyc, 980.0, 210.0, 168.0, 62.0);
-    // Technology row (nested PostgreSQL inside EU-Central Cloud Cluster)
-    let cloud_nid = place(&mut v_layered, tn_cloud, 520.0, 340.0, 414.0, 170.0);
-    place(&mut v_layered, ts_k8s, 290.0, 355.0, 184.0, 62.0);
-    let mut pg_node = DiagramNode::new(ss_pg, 544.0, 410.0, 168.0, 62.0);
+    // Technology row (nested PostgreSQL inside EU-Central Cloud Cluster with generous Archi spacing)
+    let cloud_nid = place(&mut v_layered, tn_cloud, 520.0, 350.0, 444.0, 184.0);
+    place(&mut v_layered, ts_k8s, 290.0, 368.0, 184.0, 62.0);
+    let mut pg_node = DiagramNode::new(ss_pg, 544.0, 424.0, 180.0, 62.0);
     pg_node.parent_node_id = Some(cloud_nid);
     pg_node.pinned = true;
     v_layered.nodes.push(pg_node);
-    let mut art_node = DiagramNode::new(ar_ledger, 742.0, 410.0, 170.0, 62.0);
+    let mut art_node = DiagramNode::new(ar_ledger, 754.0, 424.0, 186.0, 62.0);
     art_node.parent_node_id = Some(cloud_nid);
     art_node.pinned = true;
     v_layered.nodes.push(art_node);

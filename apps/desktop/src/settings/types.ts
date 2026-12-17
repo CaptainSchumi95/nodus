@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.6.0';
 export const APP_STAGE = 'BETA';
 export const SETTINGS_STORAGE_KEY = 'nodus.app.settings.v1';
 const EMPTY_STARTUP_MIGRATION_KEY = 'nodus.migrated.emptyStartup.v1';
@@ -9,7 +9,7 @@ export type UiFontPreset = 'condensed' | 'system' | 'mono';
 export type UiDensity = 'compact' | 'comfortable' | 'spacious';
 export type GridStyle = 'dots' | 'lines' | 'cross' | 'none';
 export type MinimapMode = 'xray' | 'always' | 'off';
-export type StartupBehavior = 'empty' | 'last_project' | 'showcase' | 'new_project_modal';
+export type StartupBehavior = 'dashboard' | 'empty' | 'last_project' | 'showcase' | 'new_project_modal';
 export type ExportThemePref = 'dark' | 'light';
 export type ArchimateColorStyle = 'nodus_dark' | 'archi_classic';
 export type SettingsTab =
@@ -81,7 +81,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   locale: 'en',
-  startupBehavior: 'empty',
+  startupBehavior: 'dashboard',
   confirmBeforeDelete: true,
   autoCheckUpdates: true,
   defaultExportTheme: 'dark',
@@ -138,7 +138,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     locale: pickOne(obj.locale, ['en', 'sk'] as const, DEFAULT_SETTINGS.locale),
     startupBehavior: pickOne(
       obj.startupBehavior,
-      ['empty', 'last_project', 'showcase', 'new_project_modal'] as const,
+      ['dashboard', 'empty', 'last_project', 'showcase', 'new_project_modal'] as const,
       DEFAULT_SETTINGS.startupBehavior,
     ),
     confirmBeforeDelete: bool('confirmBeforeDelete', DEFAULT_SETTINGS.confirmBeforeDelete),

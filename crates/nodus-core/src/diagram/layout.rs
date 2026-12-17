@@ -16,10 +16,14 @@ pub fn auto_layout(project: &mut Project, diagram_id: Uuid, keep_pinned: bool) -
         .kind;
 
     match kind {
-        DiagramKind::Class => layout_class_diagram(project, diagram_id, keep_pinned),
+        DiagramKind::Class | DiagramKind::Component => {
+            layout_class_diagram(project, diagram_id, keep_pinned)
+        }
         DiagramKind::UseCase => layout_use_case_diagram(project, diagram_id, keep_pinned),
         DiagramKind::Sequence => layout_sequence_diagram(project, diagram_id, keep_pinned),
-        DiagramKind::Bpmn => layout_bpmn_diagram(project, diagram_id, keep_pinned),
+        DiagramKind::Bpmn | DiagramKind::Activity | DiagramKind::StateMachine => {
+            layout_bpmn_diagram(project, diagram_id, keep_pinned)
+        }
         DiagramKind::ErikssonPenker => layout_ep_diagram(project, diagram_id, keep_pinned),
         DiagramKind::ArchiMateView | DiagramKind::ArchiMateSketch => {
             layout_archimate_view(project, diagram_id, keep_pinned)

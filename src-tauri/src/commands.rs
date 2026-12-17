@@ -41,6 +41,17 @@ pub struct AppState {
 }
 
 #[derive(Debug, Serialize)]
+pub struct WorkspaceSummary {
+    pub name: String,
+    pub path: String,
+    pub mode: ProjectMode,
+    pub description: String,
+    pub diagram_count: usize,
+    pub element_count: usize,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
 pub struct AppStateSnapshot {
     pub project: Project,
     pub can_undo: bool,
@@ -205,6 +216,9 @@ pub async fn create_workspace(
                 DiagramKind::Class => "Class Diagram",
                 DiagramKind::UseCase => "Use Case Diagram",
                 DiagramKind::Sequence => "Sequence Diagram",
+                DiagramKind::Activity => "Activity Diagram",
+                DiagramKind::StateMachine => "State Machine",
+                DiagramKind::Component => "Component Diagram",
                 DiagramKind::Bpmn => "BPMN Process",
                 DiagramKind::ErikssonPenker => "Eriksson-Penker Process",
                 DiagramKind::ArchiMateView => "Architecture View",
@@ -228,6 +242,146 @@ pub async fn create_workspace(
     }
     restart_watcher(&app, &state, dir).await?;
     Ok(build_snapshot(&state.engine).await)
+}
+
+fn dir_updated_at_ms(dir: &Path) -> u64 {
+    let manifest = dir.join("nodus.toml");
+    let meta = std::fs::metadata(&manifest).or_else(|_| std::fs::metadata(dir));
+    meta.ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn norm_path_key(p: &Path) -> String {
+    let raw = std::fs::canonicalize(p)
+        .unwrap_or_else(|_| p.to_path_buf())
+        .to_string_lossy()
+        .replace('\\', "/");
+    let trimmed = raw.strip_prefix("//?/").unwrap_or(&raw);
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[tauri::command]
+pub async fn list_known_workspaces(
+    state: State<'_, AppState>,
+    extra_paths: Option<Vec<String>>,
+) -> Result<Vec<WorkspaceSummary>, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let projects_root = state.app_data_dir.join("projects");
+    if projects_root.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&projects_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() && p.join("nodus.toml").is_file() {
+                    candidates.push(p);
+                }
+            }
+        }
+    }
+    if let Some(extras) = extra_paths {
+        for raw in extras {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() && p.join("nodus.toml").is_file() {
+                candidates.push(p);
+            }
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in candidates {
+        let key = norm_path_key(&dir);
+        if !seen.insert(key) {
+            continue;
+        }
+        let dir_norm = dir.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        if let Ok(proj) = load_project(&dir) {
+            if dir_norm.contains("/drafts/untitled-")
+                && proj.elements.is_empty()
+                && proj.diagrams.is_empty()
+            {
+                continue;
+            }
+            out.push(WorkspaceSummary {
+                name: proj.name,
+                path: dir.to_string_lossy().to_string(),
+                mode: proj.mode,
+                description: proj.description,
+                diagram_count: proj.diagrams.len(),
+                element_count: proj.elements.len(),
+                updated_at_ms: dir_updated_at_ms(&dir),
+            });
+        }
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn delete_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<bool, String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Ok(false);
+    }
+    let canon_target = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
+    let allowed_roots = [
+        state.app_data_dir.join("projects"),
+        state.app_data_dir.join("drafts"),
+    ];
+    let is_managed = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|cr| canon_target.starts_with(&cr) && canon_target != cr)
+            .unwrap_or(false)
+    });
+    if !is_managed {
+        return Err(
+            "Only workspaces inside Nodus's managed projects directory can be deleted from the dashboard."
+                .into(),
+        );
+    }
+
+    let was_current = {
+        let st = state.engine.read().await;
+        st.workspace_dir
+            .as_deref()
+            .is_some_and(|cur| norm_path_key(cur) == norm_path_key(&canon_target))
+    };
+
+    if was_current {
+        let mut guard = state.watcher.lock().await;
+        *guard = None;
+    }
+
+    std::fs::remove_dir_all(&canon_target).map_err(|e| e.to_string())?;
+
+    if was_current {
+        let mut st = state.engine.write().await;
+        st.workspace_dir = None;
+        st.execute(
+            ActorTag::System,
+            Command::ReplaceProject {
+                project: Project::new("Untitled Project"),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = app.emit("nodus://workspace-cleared", ());
+    }
+
+    Ok(true)
 }
 
 #[tauri::command]

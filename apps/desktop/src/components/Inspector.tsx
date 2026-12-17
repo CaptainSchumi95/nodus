@@ -53,6 +53,7 @@ interface InspectorProps {
   onExecuteCommand: (cmd: Record<string, unknown>) => void;
   onApplyQuickFix: (fix: QuickFix) => void;
   onSelectElement: (elementId: string) => void;
+  onSelectDiagram?: (diagramId: string) => void;
   onRemoveSelectedNodes?: () => void;
   onClearSelection?: () => void;
   onNewDiagram: () => void;
@@ -80,6 +81,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   onExecuteCommand,
   onApplyQuickFix,
   onSelectElement,
+  onSelectDiagram,
   onRemoveSelectedNodes,
   onClearSelection,
   onNewDiagram,
@@ -676,6 +678,77 @@ export const Inspector: React.FC<InspectorProps> = ({
                   </div>
                 )}
 
+                {selectedElement.kind.type === 'state_node' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div>
+                      <div className="section-label">{t('inspector.stateEntry')}</div>
+                      <input
+                        className="input-dark mono"
+                        value={selectedElement.kind.data.entry_action ?? ''}
+                        placeholder="init()"
+                        onChange={(e) => {
+                          if (selectedElement.kind.type !== 'state_node') return;
+                          onExecuteCommand({
+                            kind: 'update_element',
+                            element_id: selectedElement.id,
+                            element_kind: {
+                              type: 'state_node',
+                              data: {
+                                ...selectedElement.kind.data,
+                                entry_action: e.target.value || null,
+                              },
+                            },
+                          });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <div className="section-label">{t('inspector.stateDo')}</div>
+                      <input
+                        className="input-dark mono"
+                        value={selectedElement.kind.data.do_activity ?? ''}
+                        placeholder="process()"
+                        onChange={(e) => {
+                          if (selectedElement.kind.type !== 'state_node') return;
+                          onExecuteCommand({
+                            kind: 'update_element',
+                            element_id: selectedElement.id,
+                            element_kind: {
+                              type: 'state_node',
+                              data: {
+                                ...selectedElement.kind.data,
+                                do_activity: e.target.value || null,
+                              },
+                            },
+                          });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <div className="section-label">{t('inspector.stateExit')}</div>
+                      <input
+                        className="input-dark mono"
+                        value={selectedElement.kind.data.exit_action ?? ''}
+                        placeholder="cleanup()"
+                        onChange={(e) => {
+                          if (selectedElement.kind.type !== 'state_node') return;
+                          onExecuteCommand({
+                            kind: 'update_element',
+                            element_id: selectedElement.id,
+                            element_kind: {
+                              type: 'state_node',
+                              data: {
+                                ...selectedElement.kind.data,
+                                exit_action: e.target.value || null,
+                              },
+                            },
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {selectedElement.kind.type === 'ep_resource' && (
                   <>
                     <div>
@@ -863,6 +936,48 @@ export const Inspector: React.FC<InspectorProps> = ({
                           />
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+                {diagram && (
+                  <div style={{ paddingTop: 6, borderTop: '1px solid #232938', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div className="section-label" style={{ marginBottom: 0 }}>
+                      {t('inspector.symbolAccent')}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`pill-btn ${!selectedNode.accent_override ? 'active' : ''}`}
+                        style={{ padding: '2px 8px', fontSize: 10 }}
+                        onClick={() =>
+                          onExecuteCommand({
+                            kind: 'set_node_style',
+                            diagram_id: diagram.id,
+                            node_id: selectedNode.id,
+                            accent_override: null,
+                          })
+                        }
+                      >
+                        {t('inspector.defaultAccent')}
+                      </button>
+                      {['#4F8CFF', '#38BDF8', '#A78BFA', '#34D399', '#F59E0B', '#FB7185'].map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          className={`accent-swatch ${selectedNode.accent_override === hex ? 'active' : ''}`}
+                          style={{ background: hex }}
+                          title={hex}
+                          onClick={() =>
+                            onExecuteCommand({
+                              kind: 'set_node_style',
+                              diagram_id: diagram.id,
+                              node_id: selectedNode.id,
+                              accent_override: hex,
+                            })
+                          }
+                        />
+                      ))}
                     </div>
                   </div>
                 )}
@@ -1356,6 +1471,41 @@ export const Inspector: React.FC<InspectorProps> = ({
                     );
                   })
                 )}
+
+                {project.mode === 'archimate' && (() => {
+                  const usedInViews = Object.values(project.diagrams).filter((d) =>
+                    d.nodes.some((n) => n.element_id === selectedElement.id),
+                  );
+                  return (
+                    <div style={{ paddingTop: 8, borderTop: '1px solid #232938', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div className="section-label" style={{ marginBottom: 2 }}>
+                        {t('archi.usedInViews', { count: usedInViews.length })}
+                      </div>
+                      {usedInViews.length === 0 ? (
+                        <div style={{ color: '#64748B', fontSize: 11 }}>{t('archi.noViewsUsed')}</div>
+                      ) : (
+                        usedInViews.map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            className={`tree-row ${diagram?.id === d.id ? 'active' : ''}`}
+                            style={{ padding: '4px 6px', width: '100%', textAlign: 'left', border: 'none', background: 'transparent' }}
+                            onClick={() => onSelectDiagram?.(d.id)}
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11.5 }}>
+                              {d.name}
+                            </span>
+                            {d.viewpoint && (
+                              <span className="pill-badge muted" style={{ fontSize: 9 }}>
+                                {d.viewpoint}
+                              </span>
+                            )}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {otherElements.length > 0 && (
                   <div style={{ paddingTop: 8, borderTop: '1px solid #232938', display: 'flex', flexDirection: 'column', gap: 6 }}>

@@ -557,6 +557,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         updateSettings({ startupBehavior: e.target.value as StartupBehavior })
                       }
                     >
+                      <option value="dashboard">{t('settings.general.startupDashboard')}</option>
                       <option value="empty">{t('settings.general.startupEmpty')}</option>
                       <option value="last_project">{t('settings.general.startupLast')}</option>
                       <option value="showcase">{t('settings.general.startupShowcase')}</option>

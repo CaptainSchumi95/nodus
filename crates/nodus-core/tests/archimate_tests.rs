@@ -132,6 +132,12 @@ fn archimate_showcase_has_zero_overlaps_and_exports_cleanly() {
     assert!(html.contains("ArchiBank Digital Platform"));
     assert!(html.contains("<svg"));
 
+    // Verify ArchiMate SVG omits default <<Concept>> stereotypes when el.stereotype is None,
+    // and renders specialized Meaning cloud, Value ellipse, and Contract bands faithfully.
+    let layered_svg = export_svg(&project, project.default_diagram_id.unwrap(), SvgTheme::PrintLight).unwrap();
+    assert!(!layered_svg.contains("&lt;&lt;Application Component&gt;&gt;"));
+    assert!(!layered_svg.contains("&lt;&lt;Business Process&gt;&gt;"));
+
     let md = export_archimate_markdown_report(&project).unwrap();
     assert!(md.contains("# ArchiBank Digital Platform"));
     assert!(md.contains("## Elements by Layer"));
@@ -283,4 +289,55 @@ fn archimate_linter_catches_invalid_relation_outside_viewpoint_and_cycles() {
     assert!(!diags_after.iter().any(|d| d.code == "ARCHI001"));
     project.ensure_archimate_packages();
     assert!(project.find_package_by_name(ArchiLayer::Strategy.label()).is_some());
+}
+
+#[test]
+fn archimate_specialized_svg_shapes_render_meaning_value_contract_without_auto_stereotype() {
+    let mut proj = Project::new_archimate("Shapes Check");
+    let d = Diagram::new("Shapes", DiagramKind::ArchiMateView, "shapes");
+    let did = d.id;
+    proj.diagrams.insert(did, d);
+    let pkg = proj.default_package_id().unwrap();
+
+    let mut bus = CommandBus::new(proj);
+    for (concept, name, x) in [
+        (ArchiConcept::Meaning, "Instant Credit", 60.0),
+        (ArchiConcept::Value, "Lower Fraud Loss", 260.0),
+        (ArchiConcept::Contract, "SLA Agreement", 460.0),
+    ] {
+        let out = bus
+            .execute(
+                ActorTag::Human,
+                Command::CreateElement {
+                    id: None,
+                    package_id: Some(pkg),
+                    name: name.into(),
+                    element_kind: ElementKind::ArchiMate { concept },
+                    stereotype: None,
+                    documentation: None,
+                },
+            )
+            .unwrap();
+        let eid = out.created_ids[0];
+        bus.execute(
+            ActorTag::Human,
+            Command::AddNodeToDiagram {
+                diagram_id: did,
+                element_id: eid,
+                x,
+                y: 80.0,
+                width: None,
+                height: None,
+                parent_node_id: None,
+            },
+        )
+        .unwrap();
+    }
+
+    let svg = export_svg(bus.project(), did, SvgTheme::PrintLight).unwrap();
+    assert!(svg.contains("<ellipse"));
+    assert!(svg.contains("<path d=\"M "));
+    assert!(svg.contains("<line "));
+    assert!(!svg.contains("&lt;&lt;Meaning&gt;&gt;"));
+    assert!(!svg.contains("&lt;&lt;Contract&gt;&gt;"));
 }

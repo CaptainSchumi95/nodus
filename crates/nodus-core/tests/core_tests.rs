@@ -605,3 +605,99 @@ fn project_metadata_update_and_undo() {
     assert_eq!(bus.project().version, orig_version);
     assert_eq!(bus.project().default_diagram_id, None);
 }
+
+#[test]
+fn uml_activity_state_component_diagrams_and_node_style_undo() {
+    let proj = Project::new("Modelio Expansion");
+    let pkg_id = proj.default_package_id().unwrap();
+    let mut bus = CommandBus::new(proj);
+
+    for (name, kind) in [
+        ("Checkout Flow", nodus_core::diagram::DiagramKind::Activity),
+        ("Order Lifecycle", nodus_core::diagram::DiagramKind::StateMachine),
+        ("Platform Components", nodus_core::diagram::DiagramKind::Component),
+    ] {
+        let d_out = bus
+            .execute(
+                ActorTag::Human,
+                Command::CreateDiagram {
+                    id: None,
+                    name: name.into(),
+                    diagram_kind: kind,
+                },
+            )
+            .unwrap();
+        let did = d_out.created_ids[0];
+        let el_kind = match kind {
+            nodus_core::diagram::DiagramKind::Activity => ElementKind::ActivityAction,
+            nodus_core::diagram::DiagramKind::StateMachine => ElementKind::StateNode {
+                entry_action: Some("lockOrder()".into()),
+                do_activity: None,
+                exit_action: None,
+            },
+            _ => ElementKind::Component,
+        };
+        let e_out = bus
+            .execute(
+                ActorTag::Human,
+                Command::CreateElement {
+                    id: None,
+                    package_id: Some(pkg_id),
+                    name: format!("{name} Node"),
+                    element_kind: el_kind,
+                    stereotype: None,
+                    documentation: None,
+                },
+            )
+            .unwrap();
+        let eid = e_out.created_ids[0];
+        let n_out = bus
+            .execute(
+                ActorTag::Human,
+                Command::AddNodeToDiagram {
+                    diagram_id: did,
+                    element_id: eid,
+                    x: 120.0,
+                    y: 90.0,
+                    width: None,
+                    height: None,
+                    parent_node_id: None,
+                },
+            )
+            .unwrap();
+        let nid = n_out.created_ids[0];
+
+        bus.execute(
+            ActorTag::Human,
+            Command::SetNodeStyle {
+                diagram_id: did,
+                node_id: nid,
+                accent_override: Some("#38BDF8".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            bus.project().diagrams.get(&did).unwrap().nodes[0]
+                .accent_override
+                .as_deref(),
+            Some("#38BDF8")
+        );
+
+        let svg = nodus_core::export::export_svg(
+            bus.project(),
+            did,
+            nodus_core::export::SvgTheme::DarkStudio,
+        )
+        .unwrap();
+        assert!(svg.contains("<svg") && svg.contains("</svg>"));
+
+        let puml = nodus_core::export::export_plantuml(bus.project(), did).unwrap();
+        assert!(puml.contains("@startuml"));
+
+        bus.undo().unwrap();
+        assert_eq!(
+            bus.project().diagrams.get(&did).unwrap().nodes[0].accent_override,
+            None
+        );
+    }
+}

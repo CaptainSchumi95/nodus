@@ -77,12 +77,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "create_diagram",
-            "description": "Creates a new diagram (class, use_case, sequence, bpmn, eriksson_penker, archimate_view, archimate_sketch).",
+            "description": "Creates a new diagram (class, use_case, sequence, activity, state_machine, component, bpmn, eriksson_penker, archimate_view, archimate_sketch).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["class", "use_case", "sequence", "bpmn", "eriksson_penker", "archimate_view", "archimate_sketch"] },
+                    "kind": { "type": "string", "enum": ["class", "use_case", "sequence", "activity", "state_machine", "component", "bpmn", "eriksson_penker", "archimate_view", "archimate_sketch"] },
                     "viewpoint": { "type": "string", "description": "Optional ArchiMate 3.2 viewpoint slug (e.g. layered, application_cooperation, technology)." }
                 },
                 "required": ["name", "kind"]
@@ -244,6 +244,7 @@ pub fn tool_definitions() -> Vec<Value> {
                             "aggregation", "composition", "dependency", "note_link",
                             "include", "extend",
                             "sync_message", "async_message", "return_message", "create_message", "destroy_message",
+                            "control_flow", "object_flow", "transition",
                             "sequence_flow", "message_flow", "data_association",
                             "ep_input", "ep_output", "ep_control", "ep_achieve", "ep_supply"
                         ]
@@ -783,6 +784,9 @@ fn apply_mutating_tool_on_project(
                 "class" => DiagramKind::Class,
                 "use_case" | "usecase" => DiagramKind::UseCase,
                 "sequence" => DiagramKind::Sequence,
+                "activity" => DiagramKind::Activity,
+                "state_machine" | "statemachine" => DiagramKind::StateMachine,
+                "component" => DiagramKind::Component,
                 "bpmn" => DiagramKind::Bpmn,
                 "eriksson_penker" | "ep" => DiagramKind::ErikssonPenker,
                 "archimate_view" | "archimate" => DiagramKind::ArchiMateView,

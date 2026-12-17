@@ -12,7 +12,7 @@ import type {
   Relation,
   Visibility,
 } from '../types/nodus';
-import { ARCHI_CONCEPT_MAP, getArchiConceptColors } from './archimate';
+import { ARCHI_CONCEPT_MAP, getArchiConceptColors, getArchiShapeStyle } from './archimate';
 import { computeEdgePolyline, polylineMidpoint, traceRoundedPolyline } from './geometry';
 import { sf, THEME } from './theme';
 
@@ -378,14 +378,65 @@ export function computeAutoNodeSize(
       ctx.restore();
       return { width: 22, height: 22 };
     }
-    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+    ctx.font = sf(`600 13px ${THEME.fontTitle}`);
     const tw = ctx.measureText(el.name).width;
     ctx.restore();
     const [dw, dh] = meta.defaultSize;
     return {
-      width: Math.max(dw, Math.min(320, Math.round(tw + 48))),
+      width: Math.max(dw, Math.min(280, Math.round(tw + 52))),
       height: dh,
     };
+  }
+  if (k.type === 'activity_initial' || k.type === 'state_initial') {
+    ctx.restore();
+    return { width: 26, height: 26 };
+  }
+  if (k.type === 'activity_final' || k.type === 'state_final') {
+    ctx.restore();
+    return { width: 30, height: 30 };
+  }
+  if (k.type === 'activity_action') {
+    ctx.font = sf(`600 13px ${THEME.fontUi}`);
+    const tw = ctx.measureText(el.name).width;
+    ctx.restore();
+    return { width: Math.min(280, Math.max(150, Math.round(tw + 44))), height: 58 };
+  }
+  if (k.type === 'activity_decision' || k.type === 'choice_pseudo') {
+    ctx.restore();
+    return { width: 46, height: 46 };
+  }
+  if (k.type === 'activity_fork') {
+    ctx.restore();
+    return k.data.horizontal ? { width: 140, height: 14 } : { width: 14, height: 120 };
+  }
+  if (k.type === 'state_node') {
+    ctx.font = sf(`600 14px ${THEME.fontTitle}`);
+    let maxW = Math.max(170, ctx.measureText(el.name).width + 44);
+    ctx.font = sf(`400 11px ${THEME.fontMono}`);
+    const items = [k.data.entry_action, k.data.do_activity, k.data.exit_action].filter((x) => x && x.trim());
+    for (const txt of items) {
+      maxW = Math.max(maxW, ctx.measureText(`entry / ${txt}`).width + 28);
+    }
+    ctx.restore();
+    return { width: Math.min(300, Math.round(maxW)), height: Math.max(76, 54 + items.length * 17) };
+  }
+  if (k.type === 'component') {
+    ctx.font = sf(`600 14px ${THEME.fontTitle}`);
+    const tw = ctx.measureText(el.name).width;
+    ctx.restore();
+    return { width: Math.min(280, Math.max(184, Math.round(tw + 56))), height: 76 };
+  }
+  if (k.type === 'artifact_node') {
+    ctx.font = sf(`600 14px ${THEME.fontTitle}`);
+    const tw = ctx.measureText(el.name).width;
+    ctx.restore();
+    return { width: Math.min(260, Math.max(170, Math.round(tw + 48))), height: 68 };
+  }
+  if (k.type === 'deployment_node') {
+    ctx.font = sf(`600 14px ${THEME.fontTitle}`);
+    const tw = ctx.measureText(el.name).width;
+    ctx.restore();
+    return { width: Math.min(340, Math.max(220, Math.round(tw + 64))), height: 120 };
   }
   if (k.type === 'sketch_sticky') {
     ctx.font = sf(`400 11.5px ${THEME.fontUi}`);
@@ -487,7 +538,10 @@ export function drawNode(
     ctx.shadowOffsetY = 6;
   }
 
-  const border = style.borderColor ?? (isSelected ? THEME.cobalt : light ? '#CBD5E1' : THEME.cardBorder);
+  const customAccent = node.accent_override?.trim() || undefined;
+  const border =
+    style.borderColor ??
+    (isSelected ? THEME.cobalt : customAccent ?? (light ? '#CBD5E1' : THEME.cardBorder));
   const textPrim = light ? '#0F172A' : THEME.textPrimary;
   const textSec = light ? '#334155' : THEME.textSecondary;
   const textMuted = light ? '#64748B' : THEME.textMuted;
@@ -1203,6 +1257,190 @@ export function drawNode(
       16,
       Math.max(1, Math.floor((h - 32) / 16)),
     );
+  } else if (kind.type === 'activity_initial' || kind.type === 'state_initial') {
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.5;
+    const r = Math.min(w, h) * 0.44;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? textPrim);
+    ctx.fill();
+  } else if (kind.type === 'activity_final' || kind.type === 'state_final') {
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.5;
+    const r = Math.min(w, h) * 0.46;
+    const col = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? textPrim);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = light ? '#FFFFFF' : THEME.cardTop;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = col;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.56, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.fill();
+  } else if (kind.type === 'activity_action') {
+    const accent = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? THEME.cobalt);
+    drawRoundedRect(ctx, x, y, w, h, Math.min(18, h * 0.34));
+    ctx.fillStyle = cardFill();
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 2 : 1.4;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.font = sf(`600 13px ${THEME.fontUi}`);
+    ctx.fillStyle = textPrim;
+    ctx.textAlign = 'center';
+    drawWrappedText(ctx, el.name, x + w * 0.5, y + h * 0.5, Math.max(40, w - 24), 16, Math.max(1, Math.floor((h - 16) / 16)));
+  } else if (kind.type === 'activity_decision' || kind.type === 'choice_pseudo') {
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.5;
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const col = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? THEME.violet);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - hh);
+    ctx.lineTo(cx + hw, cy);
+    ctx.lineTo(cx, cy + hh);
+    ctx.lineTo(cx - hw, cy);
+    ctx.closePath();
+    ctx.fillStyle = cardFill();
+    ctx.fill();
+    ctx.lineWidth = 1.9;
+    ctx.strokeStyle = col;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    const low = el.name.trim().toLowerCase();
+    if (el.name.trim() && low !== 'decision' && low !== 'choice' && low !== 'merge') {
+      drawLabelPill(ctx, el.name, cx, y + h + 6, textSec, light, 150);
+    }
+  } else if (kind.type === 'activity_fork') {
+    drawRoundedRect(ctx, x, y, w, h, 3);
+    ctx.fillStyle = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? (light ? '#1E293B' : '#E2E8F0'));
+    ctx.fill();
+  } else if (kind.type === 'state_node') {
+    const accent = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? THEME.cobalt);
+    drawRoundedRect(ctx, x, y, w, h, 12);
+    ctx.fillStyle = cardFill();
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 2 : 1.4;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.font = sf(`600 14px ${THEME.fontTitle}`);
+    ctx.fillStyle = textPrim;
+    ctx.textAlign = 'center';
+    drawTruncatedText(ctx, el.name, x + w * 0.5, y + 23, w - 20);
+    ctx.strokeStyle = divider;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y + 32);
+    ctx.lineTo(x + w, y + 32);
+    ctx.stroke();
+    ctx.font = sf(`400 11px ${THEME.fontMono}`);
+    ctx.fillStyle = textSec;
+    ctx.textAlign = 'left';
+    let sy = y + 50;
+    const rows: string[] = [];
+    if (kind.data.entry_action?.trim()) rows.push(`entry / ${kind.data.entry_action.trim()}`);
+    if (kind.data.do_activity?.trim()) rows.push(`do / ${kind.data.do_activity.trim()}`);
+    if (kind.data.exit_action?.trim()) rows.push(`exit / ${kind.data.exit_action.trim()}`);
+    for (const r of rows) {
+      if (sy > y + h - 8) break;
+      drawTruncatedText(ctx, r, x + 12, sy, w - 24);
+      sy += 17;
+    }
+  } else if (kind.type === 'component') {
+    const accent = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? THEME.cyan);
+    drawRoundedRect(ctx, x, y, w, h, 6);
+    ctx.fillStyle = cardFill();
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 2 : 1.3;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // UML 2.5 component symbol top-right
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.fillStyle = light ? '#FFFFFF' : THEME.cardTop;
+    ctx.lineWidth = 1.25;
+    ctx.strokeRect(x + w - 22, y + 10, 12, 14);
+    ctx.fillRect(x + w - 25, y + 12.5, 6, 3.5);
+    ctx.strokeRect(x + w - 25, y + 12.5, 6, 3.5);
+    ctx.fillRect(x + w - 25, y + 18.5, 6, 3.5);
+    ctx.strokeRect(x + w - 25, y + 18.5, 6, 3.5);
+    ctx.restore();
+
+    ctx.font = sf(`400 10.5px ${THEME.fontUi}`);
+    ctx.fillStyle = THEME.cyan;
+    ctx.textAlign = 'center';
+    ctx.fillText(`<<${el.stereotype?.trim() || 'component'}>>`, x + w * 0.5, y + 24);
+    ctx.font = sf(`600 14px ${THEME.fontTitle}`);
+    ctx.fillStyle = textPrim;
+    drawWrappedText(ctx, el.name, x + w * 0.5, y + 48, Math.max(40, w - 32), 16, 2);
+  } else if (kind.type === 'artifact_node') {
+    const accent = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? THEME.amber);
+    const fold = 12;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w - fold, y);
+    ctx.lineTo(x + w, y + fold);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    ctx.fillStyle = cardFill();
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 2 : 1.3;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.moveTo(x + w - fold, y);
+    ctx.lineTo(x + w - fold, y + fold);
+    ctx.lineTo(x + w, y + fold);
+    ctx.stroke();
+
+    ctx.font = sf(`400 10.5px ${THEME.fontUi}`);
+    ctx.fillStyle = textMuted;
+    ctx.textAlign = 'center';
+    ctx.fillText(`<<${el.stereotype?.trim() || 'artifact'}>>`, x + w * 0.5, y + 24);
+    ctx.font = sf(`600 14px ${THEME.fontTitle}`);
+    ctx.fillStyle = textPrim;
+    drawTruncatedText(ctx, el.name, x + w * 0.5, y + 46, w - 24);
+  } else if (kind.type === 'deployment_node') {
+    const d = 9;
+    const accent = style.borderColor ?? (isSelected ? THEME.cobalt : customAccent ?? THEME.emerald);
+    ctx.beginPath();
+    ctx.moveTo(x, y + d);
+    ctx.lineTo(x + d, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h - d);
+    ctx.lineTo(x + w - d, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    ctx.fillStyle = light ? 'rgba(241, 245, 249, 0.7)' : 'rgba(17, 22, 32, 0.62)';
+    ctx.fill();
+    ctx.lineWidth = isSelected || style.borderColor ? 2 : 1.3;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.moveTo(x, y + d);
+    ctx.lineTo(x + w - d, y + d);
+    ctx.lineTo(x + w, y);
+    ctx.moveTo(x + w - d, y + d);
+    ctx.lineTo(x + w - d, y + h);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+    ctx.fillStyle = textPrim;
+    ctx.textAlign = 'left';
+    drawTruncatedText(ctx, `<<${el.stereotype?.trim() || 'node'}>> ${el.name}`, x + 12, y + d + 20, w - 28);
   } else if (kind.type === 'archimate') {
     drawArchiMateNode(ctx, node, el, kind.data.concept, style, isSelected, light);
   } else if (kind.type === 'sketch_sticky') {
@@ -1322,9 +1560,10 @@ function drawArchiMateNode(
     ? 'archi_classic'
     : (style.archimateColorStyle ?? 'nodus_dark');
   const pal = getArchiConceptColors(concept, effectiveStyle);
+  const shapeStyle = getArchiShapeStyle(concept);
   const meta = ARCHI_CONCEPT_MAP[concept];
 
-  if (concept === 'and_junction' || concept === 'or_junction') {
+  if (shapeStyle === 'junction') {
     const cx = x + w * 0.5;
     const cy = y + h * 0.5;
     const r = Math.max(8, Math.min(w, h) * 0.44);
@@ -1347,8 +1586,8 @@ function drawArchiMateNode(
 
   const strokeColor = style.dropHighlight
     ? THEME.cyan
-    : style.borderColor ?? (isSelected ? THEME.cobalt : pal.border);
-  const lineW = isSelected || style.borderColor || style.dropHighlight ? 2 : 1.25;
+    : style.borderColor ?? (isSelected ? THEME.cobalt : node.accent_override?.trim() || pal.border);
+  const lineW = isSelected || style.borderColor || style.dropHighlight ? 2 : 1.3;
   const isContainerHeader =
     Boolean(style.isContainerParent) ||
     Boolean(meta.containerLike && (w >= 230 || h >= 120));
@@ -1361,7 +1600,7 @@ function drawArchiMateNode(
     return g;
   };
 
-  if (concept === 'grouping' || concept === 'location') {
+  if (shapeStyle === 'grouping') {
     const tabW = Math.min(220, Math.max(115, w * 0.42));
     const tabH = 22;
     ctx.beginPath();
@@ -1371,11 +1610,11 @@ function drawArchiMateNode(
     ctx.fill();
     ctx.lineWidth = lineW;
     ctx.strokeStyle = strokeColor;
-    if (concept === 'grouping' || style.dashed) ctx.setLineDash([5, 3]);
+    ctx.setLineDash([5, 3]);
     ctx.stroke();
 
     drawRoundedRect(ctx, x, y + tabH, w, Math.max(24, h - tabH), 4);
-    ctx.globalAlpha = (style.opacity ?? 1) * (isContainerHeader ? (pal.isClassic ? 0.65 : 0.42) : 0.9);
+    ctx.globalAlpha = (style.opacity ?? 1) * (isContainerHeader ? (pal.isClassic ? 0.55 : 0.36) : 0.85);
     ctx.fill();
     ctx.globalAlpha = style.opacity ?? 1;
     ctx.stroke();
@@ -1387,15 +1626,35 @@ function drawArchiMateNode(
     ctx.font = sf(`600 12.5px ${THEME.fontTitle}`);
     ctx.fillStyle = pal.textPrimary;
     ctx.textAlign = 'left';
-    drawTruncatedText(ctx, el.name, x + 10, y + 15, tabW - 26);
-    drawArchiConceptGlyph(ctx, concept, x + w - 20, y + 30, pal.accent, pal.isClassic);
+    drawTruncatedText(ctx, el.name, x + 10, y + 15, tabW - 22);
+    drawArchiConceptGlyph(ctx, concept, x + w - 16, y + 32, pal.accent, pal.isClassic);
     return;
   }
 
-  // Geometric contour by aspect
   if (style.dashed) ctx.setLineDash([6, 4]);
-  if (meta.aspect === 'motivation') {
-    const c = 9;
+  const baseAlpha = (style.opacity ?? 1) * (isContainerHeader && !pal.isClassic ? 0.72 : 1);
+
+  if (shapeStyle === 'cloud') {
+    drawCloudPath(ctx, x, y, w, h);
+    ctx.fillStyle = fillBg();
+    ctx.globalAlpha = baseAlpha;
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+  } else if (shapeStyle === 'oval') {
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = fillBg();
+    ctx.globalAlpha = baseAlpha;
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+  } else if (shapeStyle === 'chamfer') {
+    const c = 8;
     ctx.beginPath();
     ctx.moveTo(x + c, y);
     ctx.lineTo(x + w - c, y);
@@ -1407,13 +1666,14 @@ function drawArchiMateNode(
     ctx.lineTo(x, y + c);
     ctx.closePath();
     ctx.fillStyle = fillBg();
+    ctx.globalAlpha = baseAlpha;
     ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
     ctx.lineWidth = lineW;
     ctx.strokeStyle = strokeColor;
     ctx.stroke();
-  } else if (concept === 'node' || concept === 'device') {
-    // 3D depth box (top + right bevel like Archi)
-    const d = 6;
+  } else if (shapeStyle === 'cube3d') {
+    const d = 7;
     ctx.beginPath();
     ctx.moveTo(x, y + d);
     ctx.lineTo(x + d, y);
@@ -1423,12 +1683,31 @@ function drawArchiMateNode(
     ctx.lineTo(x, y + h);
     ctx.closePath();
     ctx.fillStyle = fillBg();
-    ctx.globalAlpha = (style.opacity ?? 1) * (isContainerHeader && !pal.isClassic ? 0.72 : 1);
+    ctx.globalAlpha = baseAlpha;
     ctx.fill();
     ctx.globalAlpha = style.opacity ?? 1;
     ctx.lineWidth = lineW;
     ctx.strokeStyle = strokeColor;
     ctx.stroke();
+
+    // Subtle shading on top & right bevel faces
+    ctx.save();
+    ctx.fillStyle = pal.isClassic ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.06)';
+    ctx.beginPath();
+    ctx.moveTo(x, y + d);
+    ctx.lineTo(x + d, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w - d, y + d);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x + w - d, y + d);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h - d);
+    ctx.lineTo(x + w - d, y + h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
 
     ctx.beginPath();
     ctx.moveTo(x, y + d);
@@ -1439,75 +1718,154 @@ function drawArchiMateNode(
     ctx.lineWidth = 1;
     ctx.strokeStyle = strokeColor;
     ctx.stroke();
-  } else {
-    const r =
-      concept === 'business_service' ||
-      concept === 'application_service' ||
-      concept === 'technology_service'
-        ? Math.min(20, h * 0.34)
-        : meta.aspect === 'behavior' || meta.aspect === 'strategy'
-          ? 10
-          : 4;
-    drawRoundedRect(ctx, x, y, w, h, r);
+  } else if (shapeStyle === 'wavy_doc') {
+    const wy = y + h - 7;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, wy);
+    ctx.quadraticCurveTo(x + w * 0.75, wy + 8, x + w * 0.5, wy);
+    ctx.quadraticCurveTo(x + w * 0.25, wy - 8, x, wy);
+    ctx.closePath();
     ctx.fillStyle = fillBg();
-    ctx.globalAlpha = (style.opacity ?? 1) * (isContainerHeader && !pal.isClassic ? 0.72 : 1);
+    ctx.globalAlpha = baseAlpha;
     ctx.fill();
     ctx.globalAlpha = style.opacity ?? 1;
     ctx.lineWidth = lineW;
     ctx.strokeStyle = strokeColor;
     ctx.stroke();
+  } else if (shapeStyle === 'dog_ear') {
+    const fold = 12;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w - fold, y);
+    ctx.lineTo(x + w, y + fold);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    ctx.fillStyle = fillBg();
+    ctx.globalAlpha = baseAlpha;
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x + w - fold, y);
+    ctx.lineTo(x + w - fold, y + fold);
+    ctx.lineTo(x + w, y + fold);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  } else {
+    const r = shapeStyle === 'pill' ? Math.min(22, h * 0.45) : shapeStyle === 'rounded' ? 10 : 1.5;
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.fillStyle = fillBg();
+    ctx.globalAlpha = baseAlpha;
+    ctx.fill();
+    ctx.globalAlpha = style.opacity ?? 1;
+    ctx.lineWidth = lineW;
+    ctx.strokeStyle = strokeColor;
+    ctx.stroke();
+
+    if (shapeStyle === 'top_band') {
+      ctx.beginPath();
+      ctx.moveTo(x, y + 11);
+      ctx.lineTo(x + w, y + 11);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else if (shapeStyle === 'top_bottom_band') {
+      ctx.beginPath();
+      ctx.moveTo(x, y + 10);
+      ctx.lineTo(x + w, y + 10);
+      ctx.moveTo(x, y + h - 10);
+      ctx.lineTo(x + w, y + h - 10);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else if (shapeStyle === 'half_top_band') {
+      ctx.beginPath();
+      ctx.moveTo(x, y + 10);
+      ctx.lineTo(x + w * 0.5, y + 10);
+      ctx.lineTo(x + w * 0.5, y);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
   }
   ctx.setLineDash([]);
-
-  // Accent bar on Dark Studio cards (or Product header band)
-  if (!pal.isClassic && meta.aspect !== 'motivation') {
-    const barX = concept === 'node' || concept === 'device' ? x + 1 : x + 4;
-    const barY = concept === 'node' || concept === 'device' ? y + 6 : y + 0.5;
-    const barW = Math.max(20, w - (concept === 'node' || concept === 'device' ? 7 : 8));
-    drawRoundedRect(ctx, barX, barY, barW, 3, 1.5);
-    ctx.fillStyle = pal.accent;
-    ctx.fill();
-  }
 
   ctx.shadowBlur = 0;
   ctx.shadowOffsetY = 0;
   ctx.shadowColor = 'transparent';
 
-  drawArchiConceptGlyph(
-    ctx,
-    concept,
-    x + w - (concept === 'node' || concept === 'device' ? 24 : 18),
-    y + (concept === 'node' || concept === 'device' ? 16 : 12),
-    pal.accent,
-    pal.isClassic,
-  );
+  const glyphX =
+    shapeStyle === 'cube3d'
+      ? x + w - 21
+      : shapeStyle === 'dog_ear'
+        ? x + w - 22
+        : shapeStyle === 'cloud'
+          ? x + w - 28
+          : shapeStyle === 'oval'
+            ? x + w - 26
+            : x + w - 16;
+  const glyphY =
+    shapeStyle === 'cube3d'
+      ? y + 16
+      : shapeStyle === 'top_band' || shapeStyle === 'top_bottom_band' || shapeStyle === 'half_top_band'
+        ? y + 18
+        : y + 13;
 
-  const stereoText = `<<${el.stereotype?.trim() || meta.labelEn}>>`;
+  drawArchiConceptGlyph(ctx, concept, glyphX, glyphY, pal.accent, pal.isClassic);
+
+  const customStereo = el.stereotype?.trim() ? `<<${el.stereotype.trim()}>>` : null;
   if (isContainerHeader) {
-    ctx.font = sf(`500 10px ${THEME.fontUi}`);
-    ctx.fillStyle = pal.badgeText;
-    ctx.textAlign = 'left';
-    drawTruncatedText(ctx, stereoText, x + 12, y + 20, Math.max(40, w - 44));
-    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
-    ctx.fillStyle = pal.textPrimary;
-    drawTruncatedText(ctx, el.name, x + 12, y + 36, Math.max(40, w - 44));
-  } else {
+    const startY = shapeStyle === 'cube3d' ? y + 22 : y + 19;
+    if (customStereo) {
+      ctx.font = sf(`500 10px ${THEME.fontUi}`);
+      ctx.fillStyle = pal.badgeText;
+      ctx.textAlign = 'left';
+      drawTruncatedText(ctx, customStereo, x + 12, startY, Math.max(40, w - 48));
+      ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+      ctx.fillStyle = pal.textPrimary;
+      drawTruncatedText(ctx, el.name, x + 12, startY + 15, Math.max(40, w - 48));
+    } else {
+      ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+      ctx.fillStyle = pal.textPrimary;
+      ctx.textAlign = 'left';
+      drawTruncatedText(ctx, el.name, x + 12, startY + 4, Math.max(40, w - 48));
+    }
+  } else if (customStereo) {
     const cy = y + h * 0.5;
     ctx.font = sf(`500 10px ${THEME.fontUi}`);
     ctx.fillStyle = pal.badgeText;
     ctx.textAlign = 'center';
-    drawTruncatedText(ctx, stereoText, x + w * 0.5, cy - 8, Math.max(40, w - 34));
-
-    ctx.font = sf(`600 13.5px ${THEME.fontTitle}`);
+    drawTruncatedText(ctx, customStereo, x + w * 0.5, cy - 8, Math.max(40, w - 36));
+    ctx.font = sf(`600 13px ${THEME.fontTitle}`);
     ctx.fillStyle = pal.textPrimary;
     drawWrappedText(
       ctx,
       el.name,
       x + w * 0.5,
-      cy + 10,
-      Math.max(44, w - 26),
+      cy + 9,
+      Math.max(44, w - 28),
+      15,
+      Math.max(1, Math.min(3, Math.floor((h - 24) / 15))),
+    );
+  } else {
+    ctx.font = sf(`600 13px ${THEME.fontTitle}`);
+    ctx.fillStyle = pal.textPrimary;
+    ctx.textAlign = 'center';
+    const textPadX = shapeStyle === 'oval' || shapeStyle === 'cloud' ? 44 : 26;
+    const midY =
+      shapeStyle === 'top_band' || shapeStyle === 'half_top_band'
+        ? y + 6 + (h - 6) * 0.5
+        : y + h * 0.5;
+    drawWrappedText(
+      ctx,
+      el.name,
+      x + w * 0.5,
+      midY,
+      Math.max(44, w - textPadX),
       15.5,
-      Math.max(1, Math.min(3, Math.floor((h - 24) / 16))),
+      Math.max(1, Math.min(3, Math.floor((h - 14) / 16))),
     );
   }
 }
@@ -1521,13 +1879,16 @@ function drawArchiConceptGlyph(
   classic: boolean,
 ): void {
   ctx.save();
-  ctx.strokeStyle = classic ? '#475569' : accent;
-  ctx.fillStyle = classic ? '#475569' : accent;
+  const col = classic ? '#334155' : accent;
+  ctx.strokeStyle = col;
+  ctx.fillStyle = col;
   ctx.lineWidth = 1.15;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
-  if (concept === 'business_actor' || concept === 'stakeholder') {
+  if (concept === 'business_actor') {
     ctx.beginPath();
-    ctx.arc(gx, gy - 2, 2.3, 0, Math.PI * 2);
+    ctx.arc(gx, gy - 2, 2.2, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(gx, gy + 0.5);
@@ -1535,36 +1896,80 @@ function drawArchiConceptGlyph(
     ctx.moveTo(gx - 3, gy + 2.2);
     ctx.lineTo(gx + 3, gy + 2.2);
     ctx.moveTo(gx, gy + 5.5);
-    ctx.lineTo(gx - 2.5, gy + 8.5);
+    ctx.lineTo(gx - 2.4, gy + 8.4);
     ctx.moveTo(gx, gy + 5.5);
-    ctx.lineTo(gx + 2.5, gy + 8.5);
+    ctx.lineTo(gx + 2.4, gy + 8.4);
     ctx.stroke();
-  } else if (concept === 'application_component') {
-    ctx.strokeRect(gx - 4, gy - 2, 9, 10);
-    ctx.fillRect(gx - 6, gy, 3.5, 2.2);
-    ctx.fillRect(gx - 6, gy + 4, 3.5, 2.2);
+  } else if (concept === 'business_role' || concept === 'stakeholder') {
+    ctx.beginPath();
+    ctx.roundRect(gx - 6, gy - 1.5, 11, 6, 3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(gx + 3.2, gy + 1.5, 1.5, 3, 0, 0, Math.PI * 2);
+    ctx.stroke();
   } else if (
-    concept === 'business_service' ||
-    concept === 'application_service' ||
-    concept === 'technology_service'
+    concept === 'business_collaboration' ||
+    concept === 'application_collaboration' ||
+    concept === 'technology_collaboration'
   ) {
     ctx.beginPath();
-    ctx.roundRect(gx - 6, gy - 1, 11, 6, 3);
+    ctx.arc(gx - 2.2, gy + 1.5, 3.3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx + 1.8, gy + 1.5, 3.3, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (
+    concept === 'business_interface' ||
+    concept === 'application_interface' ||
+    concept === 'technology_interface'
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(gx - 6, gy + 1.5);
+    ctx.lineTo(gx - 1.5, gy + 1.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx + 1.8, gy + 1.5, 3.2, 0, Math.PI * 2);
     ctx.stroke();
   } else if (
     concept === 'business_process' ||
     concept === 'application_process' ||
-    concept === 'technology_process' ||
-    concept === 'value_stream'
+    concept === 'technology_process'
   ) {
     ctx.beginPath();
-    ctx.moveTo(gx - 6, gy + 1);
-    ctx.lineTo(gx + 1, gy + 1);
-    ctx.lineTo(gx + 1, gy - 1.5);
-    ctx.lineTo(gx + 5, gy + 2);
-    ctx.lineTo(gx + 1, gy + 5.5);
-    ctx.lineTo(gx + 1, gy + 3);
+    ctx.moveTo(gx - 6, gy);
+    ctx.lineTo(gx + 0.5, gy);
+    ctx.lineTo(gx + 0.5, gy - 2.2);
+    ctx.lineTo(gx + 5, gy + 1.5);
+    ctx.lineTo(gx + 0.5, gy + 5.2);
+    ctx.lineTo(gx + 0.5, gy + 3);
     ctx.lineTo(gx - 6, gy + 3);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (
+    concept === 'business_function' ||
+    concept === 'application_function' ||
+    concept === 'technology_function'
+  ) {
+    ctx.beginPath();
+    ctx.moveTo(gx - 4.5, gy + 5.5);
+    ctx.lineTo(gx - 4.5, gy - 0.5);
+    ctx.lineTo(gx, gy - 3.2);
+    ctx.lineTo(gx + 4.5, gy - 0.5);
+    ctx.lineTo(gx + 4.5, gy + 5.5);
+    ctx.lineTo(gx, gy + 2.8);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (
+    concept === 'business_interaction' ||
+    concept === 'application_interaction' ||
+    concept === 'technology_interaction'
+  ) {
+    ctx.beginPath();
+    ctx.arc(gx - 1, gy + 1.5, 3.8, Math.PI * 0.5, Math.PI * 1.5);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx + 1, gy + 1.5, 3.8, -Math.PI * 0.5, Math.PI * 0.5);
     ctx.closePath();
     ctx.stroke();
   } else if (
@@ -1574,38 +1979,293 @@ function drawArchiConceptGlyph(
     concept === 'implementation_event'
   ) {
     ctx.beginPath();
-    ctx.moveTo(gx - 6, gy - 1);
-    ctx.lineTo(gx + 1, gy - 1);
-    ctx.arc(gx + 1, gy + 2, 3, -Math.PI / 2, Math.PI / 2);
-    ctx.lineTo(gx - 6, gy + 5);
-    ctx.lineTo(gx - 4, gy + 2);
+    ctx.moveTo(gx - 6, gy - 1.5);
+    ctx.lineTo(gx + 1, gy - 1.5);
+    ctx.arc(gx + 1, gy + 1.5, 3, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(gx - 6, gy + 4.5);
+    ctx.lineTo(gx - 3.6, gy + 1.5);
     ctx.closePath();
     ctx.stroke();
-  } else if (concept === 'goal' || concept === 'outcome') {
-    ctx.beginPath();
-    ctx.arc(gx, gy + 2, 4.5, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(gx, gy + 2, 1.8, 0, Math.PI * 2);
-    ctx.fill();
   } else if (
-    concept === 'business_interface' ||
-    concept === 'application_interface' ||
-    concept === 'technology_interface'
+    concept === 'business_service' ||
+    concept === 'application_service' ||
+    concept === 'technology_service'
   ) {
     ctx.beginPath();
-    ctx.moveTo(gx - 6, gy + 2);
-    ctx.lineTo(gx - 2, gy + 2);
+    ctx.roundRect(gx - 6, gy - 1.5, 11, 6, 3);
     ctx.stroke();
+  } else if (concept === 'business_object' || concept === 'data_object') {
+    ctx.strokeRect(gx - 5, gy - 2.5, 10, 9);
     ctx.beginPath();
-    ctx.arc(gx + 1.5, gy + 2, 3.2, 0, Math.PI * 2);
+    ctx.moveTo(gx - 5, gy + 0.2);
+    ctx.lineTo(gx + 5, gy + 0.2);
     ctx.stroke();
-  } else if (concept === 'data_object' || concept === 'business_object' || concept === 'artifact') {
-    ctx.strokeRect(gx - 5, gy - 2, 9, 10);
+  } else if (concept === 'contract') {
+    ctx.strokeRect(gx - 5, gy - 2.5, 10, 9);
+    ctx.beginPath();
+    ctx.moveTo(gx - 5, gy + 0.2);
+    ctx.lineTo(gx + 5, gy + 0.2);
+    ctx.moveTo(gx - 5, gy + 3.8);
+    ctx.lineTo(gx + 5, gy + 3.8);
+    ctx.stroke();
+  } else if (concept === 'representation' || concept === 'deliverable') {
+    ctx.beginPath();
+    ctx.moveTo(gx - 5, gy - 2.5);
+    ctx.lineTo(gx + 5, gy - 2.5);
+    ctx.lineTo(gx + 5, gy + 5);
+    ctx.quadraticCurveTo(gx + 2.5, gy + 6.8, gx, gy + 5);
+    ctx.quadraticCurveTo(gx - 2.5, gy + 3.2, gx - 5, gy + 5);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (concept === 'product') {
+    ctx.strokeRect(gx - 5, gy - 2.5, 10, 9);
     ctx.beginPath();
     ctx.moveTo(gx - 5, gy + 0.5);
-    ctx.lineTo(gx + 4, gy + 0.5);
+    ctx.lineTo(gx, gy + 0.5);
+    ctx.lineTo(gx, gy - 2.5);
     ctx.stroke();
+  } else if (concept === 'application_component') {
+    ctx.strokeRect(gx - 3.5, gy - 2.5, 8.5, 9.5);
+    ctx.fillRect(gx - 5.5, gy - 0.5, 3.5, 2);
+    ctx.fillRect(gx - 5.5, gy + 3.2, 3.5, 2);
+  } else if (concept === 'node') {
+    ctx.beginPath();
+    ctx.moveTo(gx - 5, gy + 0.5);
+    ctx.lineTo(gx - 2.5, gy - 2);
+    ctx.lineTo(gx + 5, gy - 2);
+    ctx.lineTo(gx + 5, gy + 4.5);
+    ctx.lineTo(gx + 2.5, gy + 7);
+    ctx.lineTo(gx - 5, gy + 7);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(gx - 5, gy + 0.5);
+    ctx.lineTo(gx + 2.5, gy + 0.5);
+    ctx.lineTo(gx + 5, gy - 2);
+    ctx.moveTo(gx + 2.5, gy + 0.5);
+    ctx.lineTo(gx + 2.5, gy + 7);
+    ctx.stroke();
+  } else if (concept === 'device') {
+    ctx.strokeRect(gx - 5.5, gy - 2.5, 11, 6.8);
+    ctx.beginPath();
+    ctx.moveTo(gx - 3.5, gy + 6.8);
+    ctx.lineTo(gx + 3.5, gy + 6.8);
+    ctx.moveTo(gx - 1.5, gy + 4.3);
+    ctx.lineTo(gx - 3.2, gy + 6.8);
+    ctx.moveTo(gx + 1.5, gy + 4.3);
+    ctx.lineTo(gx + 3.2, gy + 6.8);
+    ctx.stroke();
+  } else if (concept === 'system_software') {
+    ctx.beginPath();
+    ctx.arc(gx + 1.5, gy + 0.5, 3.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx - 1.5, gy + 3.2, 3.2, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (concept === 'path' || concept === 'distribution_network') {
+    ctx.beginPath();
+    if (concept === 'path') ctx.setLineDash([2, 1.5]);
+    ctx.moveTo(gx - 3.5, gy + 1.5);
+    ctx.lineTo(gx + 3.5, gy + 1.5);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(gx - 2.5, gy - 0.8);
+    ctx.lineTo(gx - 5.5, gy + 1.5);
+    ctx.lineTo(gx - 2.5, gy + 3.8);
+    ctx.moveTo(gx + 2.5, gy - 0.8);
+    ctx.lineTo(gx + 5.5, gy + 1.5);
+    ctx.lineTo(gx + 2.5, gy + 3.8);
+    ctx.stroke();
+  } else if (concept === 'communication_network') {
+    for (const [cx, cy] of [
+      [gx - 3.5, gy - 1.5],
+      [gx + 3.5, gy - 1.5],
+      [gx - 3.5, gy + 4.5],
+      [gx + 3.5, gy + 4.5],
+    ] as const) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.moveTo(gx - 3.5, gy - 1.5);
+    ctx.lineTo(gx + 3.5, gy - 1.5);
+    ctx.lineTo(gx + 2.5, gy + 4.5);
+    ctx.lineTo(gx - 3.5, gy + 4.5);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (concept === 'artifact') {
+    ctx.beginPath();
+    ctx.moveTo(gx - 4.5, gy - 2.5);
+    ctx.lineTo(gx + 1.5, gy - 2.5);
+    ctx.lineTo(gx + 4.5, gy + 0.5);
+    ctx.lineTo(gx + 4.5, gy + 6.5);
+    ctx.lineTo(gx - 4.5, gy + 6.5);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(gx + 1.5, gy - 2.5);
+    ctx.lineTo(gx + 1.5, gy + 0.5);
+    ctx.lineTo(gx + 4.5, gy + 0.5);
+    ctx.stroke();
+  } else if (concept === 'equipment') {
+    ctx.beginPath();
+    ctx.arc(gx, gy + 1.8, 2.8, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(gx + Math.cos(a) * 3.1, gy + 1.8 + Math.sin(a) * 3.1);
+      ctx.lineTo(gx + Math.cos(a) * 4.8, gy + 1.8 + Math.sin(a) * 4.8);
+      ctx.stroke();
+    }
+  } else if (concept === 'facility') {
+    ctx.beginPath();
+    ctx.moveTo(gx - 5, gy + 6);
+    ctx.lineTo(gx - 5, gy + 0.5);
+    ctx.lineTo(gx - 1.8, gy + 2.2);
+    ctx.lineTo(gx - 1.8, gy + 0.5);
+    ctx.lineTo(gx + 1.4, gy + 2.2);
+    ctx.lineTo(gx + 1.4, gy - 2.5);
+    ctx.lineTo(gx + 4.8, gy - 2.5);
+    ctx.lineTo(gx + 4.8, gy + 6);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (concept === 'material') {
+    ctx.beginPath();
+    ctx.moveTo(gx - 3, gy - 2.2);
+    ctx.lineTo(gx + 3, gy - 2.2);
+    ctx.lineTo(gx + 5.2, gy + 1.8);
+    ctx.lineTo(gx + 3, gy + 5.8);
+    ctx.lineTo(gx - 3, gy + 5.8);
+    ctx.lineTo(gx - 5.2, gy + 1.8);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (concept === 'resource') {
+    ctx.strokeRect(gx - 5.5, gy - 1.5, 11, 6.8);
+    ctx.beginPath();
+    ctx.moveTo(gx - 3, gy + 0.2);
+    ctx.lineTo(gx - 3, gy + 3.6);
+    ctx.moveTo(gx, gy + 0.2);
+    ctx.lineTo(gx, gy + 3.6);
+    ctx.moveTo(gx + 3, gy + 0.2);
+    ctx.lineTo(gx + 3, gy + 3.6);
+    ctx.stroke();
+  } else if (concept === 'capability') {
+    ctx.strokeRect(gx - 4.8, gy + 2.4, 3, 3);
+    ctx.strokeRect(gx - 1.5, gy - 0.3, 3, 5.7);
+    ctx.strokeRect(gx + 1.8, gy - 3, 3, 8.4);
+  } else if (concept === 'value_stream') {
+    ctx.beginPath();
+    ctx.moveTo(gx - 5.5, gy - 1.5);
+    ctx.lineTo(gx + 2, gy - 1.5);
+    ctx.lineTo(gx + 5.5, gy + 1.8);
+    ctx.lineTo(gx + 2, gy + 5.1);
+    ctx.lineTo(gx - 5.5, gy + 5.1);
+    ctx.lineTo(gx - 3, gy + 1.8);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (concept === 'course_of_action' || concept === 'outcome') {
+    ctx.beginPath();
+    ctx.arc(gx + 1.2, gy + 2.5, 3.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx + 1.2, gy + 2.5, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(gx - 4.5, gy - 2.5);
+    ctx.lineTo(gx + 0.5, gy + 1.8);
+    ctx.stroke();
+  } else if (concept === 'driver') {
+    ctx.beginPath();
+    ctx.arc(gx, gy + 1.8, 3.8, 0, Math.PI * 2);
+    ctx.moveTo(gx, gy - 3);
+    ctx.lineTo(gx, gy + 6.6);
+    ctx.moveTo(gx - 4.8, gy + 1.8);
+    ctx.lineTo(gx + 4.8, gy + 1.8);
+    ctx.stroke();
+  } else if (concept === 'assessment') {
+    ctx.beginPath();
+    ctx.arc(gx - 1, gy + 0.5, 3.4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.lineWidth = 1.7;
+    ctx.moveTo(gx + 1.5, gy + 3);
+    ctx.lineTo(gx + 4.8, gy + 6.3);
+    ctx.stroke();
+  } else if (concept === 'goal') {
+    ctx.beginPath();
+    ctx.arc(gx, gy + 1.8, 4.6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx, gy + 1.8, 2.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx, gy + 1.8, 1, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (concept === 'principle' || concept === 'requirement' || concept === 'constraint') {
+    ctx.beginPath();
+    ctx.moveTo(gx - 3, gy - 2);
+    ctx.lineTo(gx + 3, gy - 2);
+    ctx.lineTo(gx + 5, gy);
+    ctx.lineTo(gx + 5, gy + 4);
+    ctx.lineTo(gx + 3, gy + 6);
+    ctx.lineTo(gx - 3, gy + 6);
+    ctx.lineTo(gx - 5, gy + 4);
+    ctx.lineTo(gx - 5, gy);
+    ctx.closePath();
+    ctx.stroke();
+    if (concept === 'principle') {
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - 0.5);
+      ctx.lineTo(gx, gy + 2.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(gx, gy + 4.2, 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (concept === 'constraint') {
+      ctx.beginPath();
+      ctx.moveTo(gx - 3, gy + 4.5);
+      ctx.lineTo(gx + 3, gy - 0.5);
+      ctx.stroke();
+    }
+  } else if (concept === 'meaning') {
+    drawCloudPath(ctx, gx - 5.5, gy - 2.5, 11, 8.5);
+    ctx.stroke();
+  } else if (concept === 'value') {
+    ctx.beginPath();
+    ctx.ellipse(gx, gy + 1.8, 5.2, 3.2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (concept === 'work_package') {
+    ctx.beginPath();
+    ctx.roundRect(gx - 5, gy - 1.5, 10, 6.8, 2.5);
+    ctx.stroke();
+  } else if (concept === 'plateau') {
+    ctx.strokeRect(gx - 5, gy - 2.5, 7.5, 2.2);
+    ctx.strokeRect(gx - 3.8, gy + 0.7, 7.5, 2.2);
+    ctx.strokeRect(gx - 2.6, gy + 3.9, 7.5, 2.2);
+  } else if (concept === 'gap') {
+    ctx.beginPath();
+    ctx.arc(gx, gy + 0.5, 3.2, 0, Math.PI * 2);
+    ctx.moveTo(gx, gy + 3.7);
+    ctx.lineTo(gx, gy + 6.4);
+    ctx.moveTo(gx - 4.5, gy + 6.4);
+    ctx.lineTo(gx + 4.5, gy + 6.4);
+    ctx.stroke();
+  } else if (concept === 'grouping') {
+    ctx.setLineDash([2, 1.5]);
+    ctx.strokeRect(gx - 5, gy - 1, 10, 7);
+    ctx.setLineDash([]);
+  } else if (concept === 'location') {
+    ctx.beginPath();
+    ctx.arc(gx, gy + 0.5, 3.2, Math.PI, 0);
+    ctx.lineTo(gx, gy + 6.2);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(gx, gy + 0.5, 1.1, 0, Math.PI * 2);
+    ctx.fill();
   } else {
     ctx.beginPath();
     ctx.arc(gx, gy + 2, 2.5, 0, Math.PI * 2);
@@ -1671,6 +2331,7 @@ export function drawEdge(
     rel.kind === 'include' ||
     rel.kind === 'extend' ||
     rel.kind === 'return_message' ||
+    rel.kind === 'object_flow' ||
     rel.kind === 'message_flow' ||
     rel.kind === 'data_association' ||
     rel.kind === 'ep_achieve' ||
@@ -1795,7 +2456,15 @@ function drawArrowhead(
   }
   if (kind === 'archi_association') {
     if (rel.is_directed) {
-      drawOpenArrow(ctx, from, tip, stroke);
+      const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
+      const len = 9;
+      const spread = 0.45;
+      ctx.beginPath();
+      ctx.moveTo(tip.x - len * Math.cos(angle - spread), tip.y - len * Math.sin(angle - spread));
+      ctx.lineTo(tip.x, tip.y);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
     }
     return;
   }
@@ -1836,6 +2505,7 @@ function drawArrowhead(
     kind === 'ep_output' ||
     kind === 'ep_control' ||
     kind === 'ep_supply' ||
+    kind === 'archi_assignment' ||
     kind === 'archi_triggering' ||
     kind === 'archi_flow'
   ) {

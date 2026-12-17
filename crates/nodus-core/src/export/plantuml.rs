@@ -145,6 +145,9 @@ pub fn export_plantuml(project: &Project, diagram_id: Uuid) -> Result<String> {
             }
         }
         DiagramKind::Bpmn
+        | DiagramKind::Activity
+        | DiagramKind::StateMachine
+        | DiagramKind::Component
         | DiagramKind::ErikssonPenker
         | DiagramKind::ArchiMateView
         | DiagramKind::ArchiMateSketch => {

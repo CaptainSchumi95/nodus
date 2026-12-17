@@ -3,10 +3,13 @@ import {
   AlertTriangle,
   Bot,
   Code2,
+  Compass,
   FilePlus2,
   Folder,
+  FolderTree,
   GitBranch,
   GitCompare,
+  HelpCircle,
   Layers,
   LayoutGrid,
   LayoutTemplate,
@@ -62,15 +65,20 @@ import type {
   UpdateStatus,
   ViewMode,
   VisualDiffReport,
+  WorkspaceSummary,
   XRayImpact,
 } from '../types/nodus';
 import { ActivityRail } from './ActivityRail';
 import { AiCopilotDrawer } from './AiCopilotDrawer';
+import { ArchiHintsPanel } from './ArchiHintsPanel';
 import { ArchiMatrixView } from './ArchiMatrixView';
+import { ArchiNavigatorPanel } from './ArchiNavigatorPanel';
+import { ArchiVisualiserView } from './ArchiVisualiserView';
 import { AuditPanel } from './AuditPanel';
 import { buildCleanWireMessages, isProviderConnected } from '../utils/models';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
+import { DashboardView } from './DashboardView';
 import { ExportModal } from './ExportModal';
 import { FloatingDock } from './FloatingDock';
 import { GitModal } from './GitModal';
@@ -82,6 +90,7 @@ import { NewDiagramModal } from './NewDiagramModal';
 import { NewProjectModal } from './NewProjectModal';
 import { RelationGlyph } from './RelationGlyph';
 import { SettingsModal } from './SettingsModal';
+import { StudioPalette, type PaletteHoverHint } from './StudioPalette';
 import { ToastStack, type ToastMessage } from './Toast';
 import { TopBar, type RecentWorkspace } from './TopBar';
 import { UpdateModal } from './UpdateModal';
@@ -93,20 +102,24 @@ const COPILOT_STORAGE_KEY = 'nodus.copilot.config';
 const RECENT_WS_KEY = 'nodus.recent.workspaces';
 const PANEL_WIDTHS_KEY = 'nodus.panel.widths.v1';
 
-type PanelKey = 'left' | 'dsl' | 'inspector' | 'audit' | 'ai';
+type PanelKey = 'left' | 'navigator' | 'dsl' | 'inspector' | 'hints' | 'audit' | 'ai';
 
 const DEFAULT_PANEL_WIDTHS: Record<PanelKey, number> = {
   left: 248,
+  navigator: 272,
   dsl: 380,
   inspector: 304,
+  hints: 268,
   audit: 320,
   ai: 400,
 };
 
 const PANEL_WIDTH_LIMITS: Record<PanelKey, [number, number]> = {
   left: [195, 520],
+  navigator: [200, 520],
   dsl: [240, 720],
   inspector: [250, 560],
+  hints: [200, 480],
   audit: [260, 560],
   ai: [310, 720],
 };
@@ -122,12 +135,19 @@ function loadPanelWidths(): Record<PanelKey, number> {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<Record<PanelKey, number>>;
       return {
+        ...DEFAULT_PANEL_WIDTHS,
         left: typeof parsed.left === 'number' ? clampPanelWidth('left', parsed.left) : DEFAULT_PANEL_WIDTHS.left,
+        navigator:
+          typeof parsed.navigator === 'number'
+            ? clampPanelWidth('navigator', parsed.navigator)
+            : DEFAULT_PANEL_WIDTHS.navigator,
         dsl: typeof parsed.dsl === 'number' ? clampPanelWidth('dsl', parsed.dsl) : DEFAULT_PANEL_WIDTHS.dsl,
         inspector:
           typeof parsed.inspector === 'number'
             ? clampPanelWidth('inspector', parsed.inspector)
             : DEFAULT_PANEL_WIDTHS.inspector,
+        hints:
+          typeof parsed.hints === 'number' ? clampPanelWidth('hints', parsed.hints) : DEFAULT_PANEL_WIDTHS.hints,
         audit:
           typeof parsed.audit === 'number' ? clampPanelWidth('audit', parsed.audit) : DEFAULT_PANEL_WIDTHS.audit,
         ai: typeof parsed.ai === 'number' ? clampPanelWidth('ai', parsed.ai) : DEFAULT_PANEL_WIDTHS.ai,
@@ -195,6 +215,12 @@ function defaultRelationForDiagram(kind: DiagramKind): RelationKind {
       return 'association';
     case 'sequence':
       return 'sync_message';
+    case 'activity':
+      return 'control_flow';
+    case 'state_machine':
+      return 'transition';
+    case 'component':
+      return 'dependency';
     case 'bpmn':
       return 'sequence_flow';
     case 'eriksson_penker':
@@ -212,6 +238,12 @@ export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
+  const [screen, setScreen] = useState<'dashboard' | 'studio'>(() =>
+    settings.startupBehavior === 'dashboard' ? 'dashboard' : 'studio',
+  );
+  const [hasEnteredStudio, setHasEnteredStudio] = useState(() => settings.startupBehavior !== 'dashboard');
+  const [dashboardProjects, setDashboardProjects] = useState<WorkspaceSummary[]>([]);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
   const [activeDiagramId, setActiveDiagramId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('diagram');
   const [dslSplit, setDslSplit] = useState(false);
@@ -220,7 +252,12 @@ export const App: React.FC = () => {
 
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>('model');
-  const [rightPanel, setRightPanel] = useState<'inspector' | 'ai' | 'audit' | null>('inspector');
+  const [leftView, setLeftView] = useState<'explorer' | 'navigator'>('explorer');
+  const [rightPanel, setRightPanel] = useState<'inspector' | 'hints' | 'ai' | 'audit' | null>('inspector');
+  const [studioPaletteOpen, setStudioPaletteOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1200 : true,
+  );
+  const [paletteHoverHint, setPaletteHoverHint] = useState<PaletteHoverHint>(null);
   const [panelWidths, setPanelWidths] = useState<Record<PanelKey, number>>(loadPanelWidths);
   const [copilotConfig, setCopilotConfig] = useState<CopilotConfig>(loadCopilotConfig);
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
@@ -268,6 +305,7 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newProjectDefaultMode, setNewProjectDefaultMode] = useState<ProjectMode>('modeling');
   const [newDiagramOpen, setNewDiagramOpen] = useState(false);
   const [newDiagramDefaultKind, setNewDiagramDefaultKind] = useState<DiagramKind>('class');
   const [recentWorkspaces, setRecentWorkspaces] = useState<RecentWorkspace[]>(loadRecentWorkspaces);
@@ -1028,12 +1066,35 @@ export const App: React.FC = () => {
     }
   }, [gitModalOpen]);
 
+  const refreshDashboardProjects = useCallback(async () => {
+    setDashboardLoading(true);
+    try {
+      const list = await bridge.listKnownWorkspaces();
+      setDashboardProjects(list);
+    } catch {
+      // keep existing list if offline/error
+    } finally {
+      setDashboardLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (screen === 'dashboard') {
+      void refreshDashboardProjects();
+    }
+  }, [screen, refreshDashboardProjects]);
+
   useEffect(() => {
     if (!snapshot || startupHandledRef.current) return;
     startupHandledRef.current = true;
-    if (settings.startupBehavior === 'new_project_modal') {
+    if (settings.startupBehavior === 'dashboard') {
+      setScreen('dashboard');
+      void refreshDashboardProjects();
+    } else if (settings.startupBehavior === 'new_project_modal') {
+      setScreen('studio');
       setNewProjectOpen(true);
     } else if (settings.startupBehavior === 'showcase') {
+      setScreen('studio');
       bridge
         .resetShowcase()
         .then((next) => {
@@ -1046,6 +1107,7 @@ export const App: React.FC = () => {
     } else if (settings.startupBehavior === 'last_project') {
       const recent = loadRecentWorkspaces()[0];
       if (recent && recent.path && recent.path !== snapshot.workspace_dir) {
+        setScreen('studio');
         bridge
           .openWorkspace(recent.path)
           .then((next) => {
@@ -1057,7 +1119,7 @@ export const App: React.FC = () => {
           .catch(() => {});
       }
     }
-  }, [snapshot, settings.startupBehavior]);
+  }, [snapshot, settings.startupBehavior, refreshDashboardProjects]);
 
   const execCmd = useCallback(
     async (cmd: Record<string, unknown>) => {
@@ -1461,6 +1523,41 @@ export const App: React.FC = () => {
               stereotype: 'system',
               element_kind: { type: 'ep_resource', data: { resource_kind: 'system', is_rule: false } },
             };
+          case 'create_activity_initial':
+            return { name: 'Initial', element_kind: { type: 'activity_initial' }, w: 28, h: 28 };
+          case 'create_activity_final':
+            return { name: 'Final', element_kind: { type: 'activity_final' }, w: 28, h: 28 };
+          case 'create_activity_action':
+            return { name: `Action${count}`, element_kind: { type: 'activity_action' } };
+          case 'create_activity_decision':
+            return { name: `Decision${count}`, element_kind: { type: 'activity_decision' }, w: 46, h: 46 };
+          case 'create_activity_fork':
+            return {
+              name: 'Fork/Join',
+              element_kind: { type: 'activity_fork', data: { horizontal: true } },
+              w: 120,
+              h: 12,
+            };
+          case 'create_state_initial':
+            return { name: 'Initial', element_kind: { type: 'state_initial' }, w: 28, h: 28 };
+          case 'create_state_final':
+            return { name: 'Final', element_kind: { type: 'state_final' }, w: 28, h: 28 };
+          case 'create_state_node':
+            return {
+              name: `State${count}`,
+              element_kind: {
+                type: 'state_node',
+                data: { entry_action: null, do_activity: null, exit_action: null },
+              },
+            };
+          case 'create_choice_pseudo':
+            return { name: 'Choice', element_kind: { type: 'choice_pseudo' }, w: 36, h: 36 };
+          case 'create_component':
+            return { name: `Component${count}`, stereotype: 'component', element_kind: { type: 'component' } };
+          case 'create_artifact_node':
+            return { name: `Artifact${count}`, stereotype: 'artifact', element_kind: { type: 'artifact_node' } };
+          case 'create_deployment_node':
+            return { name: `Node${count}`, element_kind: { type: 'deployment_node' }, w: 280, h: 200 };
           case 'create_sketch_sticky':
             return {
               name: `Note ${count}`,
@@ -1504,7 +1601,7 @@ export const App: React.FC = () => {
             if (n.id !== targetNodeId) return false;
             const el = snapshot.project.elements[n.element_id];
             if (!el) return false;
-            if (el.kind.type === 'sketch_group') return true;
+            if (el.kind.type === 'sketch_group' || el.kind.type === 'deployment_node') return true;
             if (el.kind.type === 'archimate') {
               return Boolean(ARCHI_CONCEPT_MAP[el.kind.data.concept]?.containerLike);
             }
@@ -2181,6 +2278,26 @@ export const App: React.FC = () => {
     [activeDiagram, snapshot],
   );
 
+  const handleSelectRelation = useCallback(
+    (relId: string) => {
+      if (!snapshot) return;
+      const targetDiag =
+        (activeDiagram?.edges.some((e) => e.relation_id === relId) ? activeDiagram : null) ??
+        Object.values(snapshot.project.diagrams).find((d) =>
+          d.edges.some((e) => e.relation_id === relId),
+        );
+      if (targetDiag) {
+        setActiveDiagramId(targetDiag.id);
+        const ed = targetDiag.edges.find((e) => e.relation_id === relId);
+        setSelectedEdgeId(ed ? ed.id : null);
+        setSelectedNodeIds([]);
+      }
+      setViewMode('diagram');
+      setRightPanel('inspector');
+    },
+    [activeDiagram, snapshot],
+  );
+
   const handleRunScript = useCallback(
     async (relPath: string) => {
       try {
@@ -2368,24 +2485,71 @@ export const App: React.FC = () => {
     [snapshot?.project.mode],
   );
 
+  const handleOpenWorkspacePath = useCallback(
+    async (path: string) => {
+      try {
+        const next = await bridge.openWorkspace(path);
+        setSnapshot(next);
+        setActiveDiagramId(
+          next.project.default_diagram_id ?? Object.keys(next.project.diagrams)[0] ?? null,
+        );
+        setSelectedNodeIds([]);
+        setSelectedEdgeId(null);
+        setViewMode('diagram');
+        setLeftView('explorer');
+        setExplorerTab('model');
+        setScreen('studio');
+        setHasEnteredStudio(true);
+        recordRecentWorkspace(next);
+        notify(t('app.notify.openedWorkspace', { name: next.project.name }), 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [notify, recordRecentWorkspace, t],
+  );
+
   const handleOpenWorkspaceFolder = useCallback(async () => {
     try {
       const dir = await bridge.pickWorkspaceFolder();
       if (!dir) return;
-      const next = await bridge.openWorkspace(dir);
-      setSnapshot(next);
-      recordRecentWorkspace(next);
-      notify(t('app.notify.openedWorkspace', { name: next.project.name }), 'success');
+      await handleOpenWorkspacePath(dir);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     }
-  }, [notify, recordRecentWorkspace, t]);
+  }, [handleOpenWorkspacePath, notify]);
+
+  const handleDeleteDashboardProject = useCallback(
+    (proj: WorkspaceSummary) => {
+      confirmOrRun(
+        t('dashboard.deleteTitle'),
+        t('dashboard.deleteConfirm', { name: proj.name }),
+        async () => {
+          try {
+            await bridge.deleteWorkspace(proj.path);
+            await refreshDashboardProjects();
+            notify(t('dashboard.deletedToast', { name: proj.name }), 'info');
+          } catch (err) {
+            notify(err instanceof Error ? err.message : String(err), 'error');
+          }
+        },
+      );
+    },
+    [confirmOrRun, refreshDashboardProjects, notify, t],
+  );
 
   const handleResetShowcase = useCallback(async () => {
     try {
       const next = await bridge.resetShowcase();
       setSnapshot(next);
       setActiveDiagramId(next.project.default_diagram_id);
+      setSelectedNodeIds([]);
+      setSelectedEdgeId(null);
+      setViewMode('diagram');
+      setLeftView('explorer');
+      setExplorerTab('model');
+      setScreen('studio');
+      setHasEnteredStudio(true);
       notify(t('app.notify.resetShowcase'), 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
@@ -2404,6 +2568,10 @@ export const App: React.FC = () => {
       setSelectedNodeIds([]);
       setSelectedEdgeId(null);
       setViewMode('diagram');
+      setLeftView('explorer');
+      setExplorerTab('model');
+      setScreen('studio');
+      setHasEnteredStudio(true);
       recordRecentWorkspace(next);
       notify(t('app.notify.createdProject', { name: next.project.name }), 'success');
     } catch (err) {
@@ -2423,26 +2591,16 @@ export const App: React.FC = () => {
       setSelectedNodeIds([]);
       setSelectedEdgeId(null);
       setViewMode('diagram');
+      setLeftView('explorer');
+      setExplorerTab('model');
+      setScreen('studio');
+      setHasEnteredStudio(true);
       recordRecentWorkspace(next);
       notify(t('archi.importedToast', { name: next.project.name }), 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     }
   }, [notify, recordRecentWorkspace, t]);
-
-  const handleSwitchProjectMode = useCallback(
-    async (mode: ProjectMode) => {
-      await execCmd({ kind: 'set_project_mode', mode });
-      if (mode !== 'archimate' && viewMode === 'archi_matrix') {
-        setViewMode('diagram');
-      }
-      notify(
-        mode === 'archimate' ? t('archi.switchedToArchimate') : t('archi.switchedToModeling'),
-        'info',
-      );
-    },
-    [execCmd, notify, t, viewMode],
-  );
 
   const handleDiagramContextMenu = useCallback(
     (diag: Diagram, clientX: number, clientY: number) => {
@@ -2529,7 +2687,7 @@ export const App: React.FC = () => {
             id: 'pkg:new-diag',
             label: t('topbar.newDiagramWizard'),
             icon: <LayoutTemplate size={12} />,
-            onClick: () => openWizardForKind('class'),
+            onClick: () => openWizardForKind(),
           },
           {
             id: 'pkg:rename',
@@ -2680,6 +2838,18 @@ export const App: React.FC = () => {
 
       if (isTypingTarget(e.target)) return;
 
+      if (screen === 'dashboard') {
+        if (e.key === 'Escape') {
+          if (confirmModal) setConfirmModal(null);
+          else if (contextMenu) setContextMenu(null);
+          else if (promptModal) setPromptModal(null);
+          else if (settingsOpen) setSettingsOpen(false);
+          else if (newProjectOpen) setNewProjectOpen(false);
+          else if (paletteOpen) setPaletteOpen(false);
+        }
+        return;
+      }
+
       if (mod && e.key.toLowerCase() === 'a' && activeDiagram && snapshot) {
         e.preventDefault();
         const nonContainers = activeDiagram.nodes.filter((n) => {
@@ -2780,6 +2950,7 @@ export const App: React.FC = () => {
   }, [
     handleUndo,
     handleRedo,
+    screen,
     confirmModal,
     contextMenu,
     promptModal,
@@ -2845,13 +3016,25 @@ export const App: React.FC = () => {
         id: 'proj:new',
         label: t('app.cmd.newEmptyProject'),
         category: t('app.cat.project'),
-        action: () => setNewProjectOpen(true),
+        action: () => {
+          setNewProjectDefaultMode(snapshot?.project.mode ?? 'modeling');
+          setNewProjectOpen(true);
+        },
+      },
+      {
+        id: 'proj:home',
+        label: t('dashboard.goHome'),
+        category: t('app.cat.project'),
+        action: () => {
+          setScreen('dashboard');
+          void refreshDashboardProjects();
+        },
       },
       {
         id: 'diag:wizard',
         label: t('app.cmd.newDiagram'),
         category: t('app.cat.diagram'),
-        action: () => openWizardForKind('class'),
+        action: () => openWizardForKind(),
       },
       {
         id: 'pkg:new',
@@ -2945,6 +3128,7 @@ export const App: React.FC = () => {
     openSettings,
     updateStatus,
     handleCheckUpdates,
+    refreshDashboardProjects,
     t,
   ]);
 
@@ -3010,732 +3194,912 @@ export const App: React.FC = () => {
     }
   };
 
+  const isArchiProject = (snapshot.project.mode ?? 'modeling') === 'archimate';
+  const focusedElementId =
+    activeDiagram && selectedNodeIds[0]
+      ? activeDiagram.nodes.find((n) => n.id === selectedNodeIds[0])?.element_id ?? null
+      : null;
+  const selectedElementObj =
+    activeDiagram && selectedNodeIds.length === 1
+      ? (() => {
+          const nd = activeDiagram.nodes.find((n) => n.id === selectedNodeIds[0]);
+          return nd ? snapshot.project.elements[nd.element_id] ?? null : null;
+        })()
+      : null;
+  const selectedRelationObj =
+    activeDiagram && selectedEdgeId
+      ? (() => {
+          const ed = activeDiagram.edges.find((e) => e.id === selectedEdgeId);
+          return ed ? snapshot.project.relations[ed.relation_id] ?? null : null;
+        })()
+      : null;
+
   const dirtyCount = snapshot.git_status?.dirty_count ?? 0;
   const gitBranchLabel = snapshot.git_status?.initialized
     ? snapshot.git_status.branch
     : t('topbar.gitInit');
   const aiConnected = isProviderConnected(copilotConfig.provider, authStatus);
   const hasDiagErrors = diagnostics.some((d) => d.severity === 'error');
-  const modelActive = !explorerCollapsed && viewMode !== 'git_diff' && explorerTab === 'model';
-  const filesActive = !explorerCollapsed && viewMode !== 'git_diff' && explorerTab === 'files';
+  const modelActive =
+    !explorerCollapsed && viewMode !== 'git_diff' && leftView === 'explorer' && explorerTab === 'model';
+  const diagramsActive =
+    !explorerCollapsed && viewMode !== 'git_diff' && leftView === 'explorer' && explorerTab === 'diagrams';
+  const navigatorActive =
+    !explorerCollapsed && viewMode !== 'git_diff' && isArchiProject && leftView === 'navigator';
+  const filesActive =
+    !explorerCollapsed && viewMode !== 'git_diff' && leftView === 'explorer' && explorerTab === 'files';
   const auditActive = rightPanel === 'audit';
   const inspectorActive = rightPanel === 'inspector';
+  const hintsActive = isArchiProject && rightPanel === 'hints';
   const formatCount = (n: number) => (n > 99 ? '99+' : String(n));
 
   return (
-    <div className="nodus-shell">
-      {!zenMode && (
-        <TopBar
-          projectName={snapshot.project.name}
-          projectMode={snapshot.project.mode ?? 'modeling'}
-          diagrams={diagrams}
-          activeDiagramId={activeDiagram?.id ?? null}
-          viewMode={viewMode}
-          zoom={activeCamera.zoom}
-          recentWorkspaces={recentWorkspaces}
+    <>
+      {screen === 'dashboard' ? (
+        <DashboardView
+          projects={dashboardProjects}
+          loading={dashboardLoading}
+          activeWorkspaceDir={snapshot.workspace_dir}
+          activeProjectName={snapshot.project.name}
+          activeProjectMode={snapshot.project.mode ?? 'modeling'}
+          hasOpenWork={hasEnteredStudio && Boolean(snapshot)}
           updateStatus={updateStatus}
-          onSelectDiagram={handleSelectDiagram}
-          onDiagramContextMenu={handleDiagramContextMenu}
-          onSelectMode={setViewMode}
-          onOpenNewProject={() => setNewProjectOpen(true)}
-          onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
-          onImportArchimate={() => void handleImportArchimate()}
-          onSwitchProjectMode={(mode) => void handleSwitchProjectMode(mode)}
-          onOpenRecentWorkspace={async (path) => {
-            try {
-              const next = await bridge.openWorkspace(path);
-              setSnapshot(next);
-              recordRecentWorkspace(next);
-              notify(t('app.notify.openedWorkspace', { name: next.project.name }), 'success');
-            } catch (err) {
-              notify(err instanceof Error ? err.message : String(err), 'error');
-            }
+          onResumeStudio={() => {
+            setHasEnteredStudio(true);
+            setScreen('studio');
           }}
-          onOpenNewDiagram={() => openWizardForKind()}
-          onZoomFit={() => engineRef.current?.fitToView()}
+          onOpenProject={(path) => void handleOpenWorkspacePath(path)}
+          onDeleteProject={handleDeleteDashboardProject}
+          onCreateProject={(mode) => {
+            setNewProjectDefaultMode(mode);
+            setNewProjectOpen(true);
+          }}
+          onLoadShowcase={(mode) =>
+            void (mode === 'archimate' ? handleLoadArchimateShowcase() : handleResetShowcase())
+          }
+          onImportArchimate={() => void handleImportArchimate()}
+          onOpenFolder={() => void handleOpenWorkspaceFolder()}
+          onRefresh={() => void refreshDashboardProjects()}
           onOpenCommandPalette={() => setPaletteOpen(true)}
-          onOpenExport={() => setExportOpen(true)}
-          onOpenSettings={(tab) => openSettings(tab ?? 'general')}
+          onOpenSettings={() => openSettings('general')}
           onOpenUpdateModal={() => setUpdateModalOpen(true)}
         />
-      )}
-
-      <div className="workspace-body">
-        {!zenMode && (
-          <ActivityRail
-            side="left"
-            ariaLabel={t('rail.leftAria')}
-            topItems={[
-              {
-                id: 'model',
-                icon: <Layers size={17} />,
-                label: t('rail.model'),
-                active: modelActive,
-                onClick: () => {
-                  if (modelActive) {
-                    setExplorerCollapsed(true);
-                  } else {
-                    if (viewMode === 'git_diff') setViewMode('diagram');
-                    setExplorerTab('model');
-                    setExplorerCollapsed(false);
-                  }
-                },
-              },
-              {
-                id: 'files',
-                icon: <Folder size={17} />,
-                label: t('rail.files'),
-                active: filesActive,
-                onClick: () => {
-                  if (filesActive) {
-                    setExplorerCollapsed(true);
-                  } else {
-                    if (viewMode === 'git_diff') setViewMode('diagram');
-                    setExplorerTab('files');
-                    setExplorerCollapsed(false);
-                  }
-                },
-              },
-              {
-                id: 'dsl',
-                icon: <Code2 size={17} />,
-                label: canDslSplit ? t('rail.dsl') : t('rail.dslUnsupported'),
-                active: dslSplit && canDslSplit,
-                disabled: !canDslSplit,
-                onClick: () => setDslSplit((s) => !s),
-              },
-              {
-                id: 'xray',
-                icon: <Radar size={17} />,
-                label: t('rail.xray'),
-                active: viewMode === 'xray',
-                accent: 'cyan',
-                dividerBefore: true,
-                onClick: () => setViewMode((m) => (m === 'xray' ? 'diagram' : 'xray')),
-              },
-              {
-                id: 'git_diff',
-                icon: <GitCompare size={17} />,
-                label: t('rail.gitDiff'),
-                active: viewMode === 'git_diff',
-                accent: 'amber',
-                onClick: () => {
-                  if (viewMode === 'git_diff') {
-                    setViewMode('diagram');
-                  } else {
-                    setViewMode('git_diff');
-                    setExplorerCollapsed(false);
-                  }
-                },
-              },
-            ]}
-            bottomItems={[
-              {
-                id: 'git',
-                icon: <GitBranch size={16} />,
-                label: t('rail.git', { branch: gitBranchLabel }),
-                badge: dirtyCount > 0 ? formatCount(dirtyCount) : undefined,
-                badgeTone: 'amber',
-                onClick: () => setGitModalOpen(true),
-              },
-              {
-                id: 'mcp',
-                icon: <Server size={16} />,
-                label: t('rail.mcp', { port: snapshot.mcp_port }),
-                dot: 'emerald',
-                onClick: () => setMcpOpen(true),
-              },
-              {
-                id: 'settings',
-                icon: <Settings size={16} />,
-                label: t('topbar.openSettings'),
-                onClick: () => openSettings('general'),
-              },
-            ]}
-            footer={
-              <button
-                type="button"
-                className={`rail-version ${updateStatus.state === 'available' ? 'has-update' : ''}`}
-                onClick={() =>
-                  updateStatus.state === 'available'
-                    ? setUpdateModalOpen(true)
-                    : openSettings('about')
-                }
-                title={
-                  updateStatus.state === 'available'
-                    ? t('update.pillAvailable', { version: updateStatus.version })
-                    : `Nodus v${APP_VERSION}`
-                }
-              >
-                {updateStatus.state === 'available' ? `↑ ${updateStatus.version}` : `v${APP_VERSION}`}
-              </button>
-            }
-          />
-        )}
-
-        {!zenMode && (
-          <WorkspaceExplorer
-            collapsed={explorerCollapsed}
-            onToggleCollapse={() => setExplorerCollapsed((c) => !c)}
-            activeTab={explorerTab}
-            onChangeTab={setExplorerTab}
-            hideCollapsedBar
-            dedicatedMode
-            width={panelWidths.left}
-            onResize={(d) => resizePanel('left', d)}
-            onResetWidth={() => resetPanelWidth('left')}
-            project={snapshot.project}
-            activeDiagram={activeDiagram}
-            workspaceDir={snapshot.workspace_dir}
-            workspaceFiles={snapshot.workspace_files}
-            gitFiles={snapshot.git_status?.files ?? []}
-            viewMode={viewMode}
-            gitDiff={gitDiff}
-            commits={gitCommits}
-            branches={gitBranches}
-            baseRef={diffBaseRef}
-            headRef={diffHeadRef}
-            onChangeDiffRefs={(b, h) => {
-              setDiffBaseRef(b);
-              setDiffHeadRef(h);
-            }}
-            onSelectDiagram={(id) => {
-              handleSelectDiagram(id);
-              if (viewMode === 'git_diff' || viewMode === 'xray') return;
-              setViewMode('diagram');
-            }}
-            onSelectElement={handleSelectElement}
-            onRunScript={(rel) => void handleRunScript(rel)}
-            onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
-            onNewProject={() => setNewProjectOpen(true)}
-            onNewDiagram={() => openWizardForKind('class')}
-            onNewPackage={() =>
-              openTextPrompt(
-                t('app.prompt.newPackageTitle'),
-                t('app.prompt.packageName'),
-                'services',
-                (val) => {
-                  if (val.trim()) {
-                    void execCmd({ kind: 'create_package', name: val.trim(), parent_id: null });
-                  }
-                },
-              )
-            }
-            onNewShowcase={() => void handleResetShowcase()}
-            onPackageContextMenu={handlePackageContextMenu}
-            onElementContextMenu={handleElementContextMenu}
-            onDiagramContextMenu={handleDiagramContextMenu}
-          />
-        )}
-
-        <main className="center-stage">
-          {!zenMode && dslSplit && canDslSplit && activeDiagram && (
-            <LiveDslPane
-              diagramId={activeDiagram.id}
-              diagramKind={activeDiagram.kind}
-              dslText={dslText}
-              parseError={dslError}
-              fontSize={settings.dslFontSize}
-              wordWrap={settings.dslWordWrap}
-              autoSync={settings.dslAutoSync}
-              width={panelWidths.dsl}
-              onResize={(d) => resizePanel('dsl', d)}
-              onResetWidth={() => resetPanelWidth('dsl')}
-              onChangeDsl={handleChangeDsl}
-              onApplyDsl={() => {
-                if (activeDiagram) void applyDslSource(activeDiagram.id, dslText);
+      ) : (
+        <div className="nodus-shell">
+          {!zenMode && (
+            <TopBar
+              projectName={snapshot.project.name}
+              projectMode={snapshot.project.mode ?? 'modeling'}
+              diagrams={diagrams}
+              activeDiagramId={activeDiagram?.id ?? null}
+              viewMode={viewMode}
+              zoom={activeCamera.zoom}
+              canUndo={snapshot.can_undo}
+              canRedo={snapshot.can_redo}
+              recentWorkspaces={recentWorkspaces}
+              updateStatus={updateStatus}
+              onGoHome={() => {
+                setScreen('dashboard');
+                void refreshDashboardProjects();
               }}
-              onRefreshDsl={() => {
-                dslDirtyRef.current = false;
-                void loadDslForDiagram(activeDiagram.id);
+              onUndo={() => void handleUndo()}
+              onRedo={() => void handleRedo()}
+              onSelectDiagram={handleSelectDiagram}
+              onDiagramContextMenu={handleDiagramContextMenu}
+              onSelectMode={setViewMode}
+              onOpenNewProject={() => {
+                setNewProjectDefaultMode(snapshot.project.mode ?? 'modeling');
+                setNewProjectOpen(true);
               }}
+              onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
+              onImportArchimate={() => void handleImportArchimate()}
+              onOpenRecentWorkspace={(path) => void handleOpenWorkspacePath(path)}
+              onOpenNewDiagram={() => openWizardForKind()}
+              onZoomFit={() => engineRef.current?.fitToView()}
+              onOpenCommandPalette={() => setPaletteOpen(true)}
+              onOpenExport={() => setExportOpen(true)}
+              onOpenSettings={(tab) => openSettings(tab ?? 'general')}
+              onOpenUpdateModal={() => setUpdateModalOpen(true)}
             />
           )}
 
-          <div className="canvas-viewport">
-            <canvas ref={canvasRef} className="canvas-el" />
-
-            {viewMode === 'archi_matrix' && (
-              <ArchiMatrixView
-                project={snapshot.project}
-                onSelectElement={(elId) => {
-                  const targetDiag =
-                    diagrams.find((d) => d.nodes.some((n) => n.element_id === elId)) ?? activeDiagram;
-                  if (targetDiag) {
-                    setActiveDiagramId(targetDiag.id);
-                    const nd = targetDiag.nodes.find((n) => n.element_id === elId);
-                    if (nd) setSelectedNodeIds([nd.id]);
-                  }
-                  setViewMode('diagram');
-                }}
-                onSelectRelation={(relId) => {
-                  const targetDiag =
-                    diagrams.find((d) => d.edges.some((e) => e.relation_id === relId)) ?? activeDiagram;
-                  if (targetDiag) {
-                    setActiveDiagramId(targetDiag.id);
-                    const ed = targetDiag.edges.find((e) => e.relation_id === relId);
-                    if (ed) setSelectedEdgeId(ed.id);
-                  }
-                  setViewMode('diagram');
-                  setRightPanel('inspector');
-                }}
-                onCreateRelation={async (srcId, dstId, relKind) => {
-                  await execCmd({
-                    kind: 'create_relation',
-                    id: crypto.randomUUID(),
-                    diagram_id: activeDiagram?.id ?? null,
-                    relation_kind: relKind,
-                    source_id: srcId,
-                    target_id: dstId,
-                    label: null,
-                    stereotype: null,
-                    source_multiplicity: null,
-                    target_multiplicity: null,
-                    guard: null,
-                    order: null,
-                    fragment_id: null,
-                    operand_index: null,
-                  });
-                }}
+          <div className="workspace-body">
+            {!zenMode && (
+              <ActivityRail
+                side="left"
+                ariaLabel={t('rail.leftAria')}
+                topItems={[
+                  {
+                    id: 'model',
+                    icon: <Layers size={17} />,
+                    label: t('rail.model'),
+                    active: modelActive,
+                    onClick: () => {
+                      if (modelActive) {
+                        setExplorerCollapsed(true);
+                      } else {
+                        if (viewMode === 'git_diff') setViewMode('diagram');
+                        setLeftView('explorer');
+                        setExplorerTab('model');
+                        setExplorerCollapsed(false);
+                      }
+                    },
+                  },
+                  ...(isArchiProject
+                    ? [
+                        {
+                          id: 'navigator',
+                          icon: <Compass size={17} />,
+                          label: t('archi.navigatorTab'),
+                          active: navigatorActive,
+                          onClick: () => {
+                            if (navigatorActive) {
+                              setExplorerCollapsed(true);
+                            } else {
+                              if (viewMode === 'git_diff') setViewMode('diagram');
+                              setLeftView('navigator');
+                              setExplorerCollapsed(false);
+                            }
+                          },
+                        },
+                      ]
+                    : [
+                        {
+                          id: 'diagrams',
+                          icon: <FolderTree size={17} />,
+                          label: t('explorer.diagramsTab'),
+                          active: diagramsActive,
+                          onClick: () => {
+                            if (diagramsActive) {
+                              setExplorerCollapsed(true);
+                            } else {
+                              if (viewMode === 'git_diff') setViewMode('diagram');
+                              setLeftView('explorer');
+                              setExplorerTab('diagrams');
+                              setExplorerCollapsed(false);
+                            }
+                          },
+                        },
+                      ]),
+                  {
+                    id: 'files',
+                    icon: <Folder size={17} />,
+                    label: t('rail.files'),
+                    active: filesActive,
+                    onClick: () => {
+                      if (filesActive) {
+                        setExplorerCollapsed(true);
+                      } else {
+                        if (viewMode === 'git_diff') setViewMode('diagram');
+                        setLeftView('explorer');
+                        setExplorerTab('files');
+                        setExplorerCollapsed(false);
+                      }
+                    },
+                  },
+                  {
+                    id: 'dsl',
+                    icon: <Code2 size={17} />,
+                    label: canDslSplit ? t('rail.dsl') : t('rail.dslUnsupported'),
+                    active: dslSplit && canDslSplit,
+                    disabled: !canDslSplit,
+                    onClick: () => setDslSplit((s) => !s),
+                  },
+                  {
+                    id: 'xray',
+                    icon: <Radar size={17} />,
+                    label: t('rail.xray'),
+                    active: viewMode === 'xray',
+                    accent: 'cyan',
+                    dividerBefore: true,
+                    onClick: () => setViewMode((m) => (m === 'xray' ? 'diagram' : 'xray')),
+                  },
+                  {
+                    id: 'git_diff',
+                    icon: <GitCompare size={17} />,
+                    label: t('rail.gitDiff'),
+                    active: viewMode === 'git_diff',
+                    accent: 'amber',
+                    onClick: () => {
+                      if (viewMode === 'git_diff') {
+                        setViewMode('diagram');
+                      } else {
+                        setViewMode('git_diff');
+                        setLeftView('explorer');
+                        setExplorerCollapsed(false);
+                      }
+                    },
+                  },
+                ]}
+                bottomItems={[
+                  {
+                    id: 'git',
+                    icon: <GitBranch size={16} />,
+                    label: t('rail.git', { branch: gitBranchLabel }),
+                    badge: dirtyCount > 0 ? formatCount(dirtyCount) : undefined,
+                    badgeTone: 'amber',
+                    onClick: () => setGitModalOpen(true),
+                  },
+                  {
+                    id: 'mcp',
+                    icon: <Server size={16} />,
+                    label: t('rail.mcp', { port: snapshot.mcp_port }),
+                    dot: 'emerald',
+                    onClick: () => setMcpOpen(true),
+                  },
+                  {
+                    id: 'settings',
+                    icon: <Settings size={16} />,
+                    label: t('topbar.openSettings'),
+                    onClick: () => openSettings('general'),
+                  },
+                ]}
+                footer={
+                  <button
+                    type="button"
+                    className={`rail-version ${updateStatus.state === 'available' ? 'has-update' : ''}`}
+                    onClick={() =>
+                      updateStatus.state === 'available'
+                        ? setUpdateModalOpen(true)
+                        : openSettings('about')
+                    }
+                    title={
+                      updateStatus.state === 'available'
+                        ? t('update.pillAvailable', { version: updateStatus.version })
+                        : `Nodus v${APP_VERSION}`
+                    }
+                  >
+                    {updateStatus.state === 'available' ? `↑ ${updateStatus.version}` : `v${APP_VERSION}`}
+                  </button>
+                }
               />
             )}
 
-            {/* Empty Project Onboarding (when project has 0 diagrams) */}
-            {!zenMode && diagrams.length === 0 && viewMode === 'diagram' && (
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  pointerEvents: 'none',
-                  zIndex: 12,
-                }}
-              >
-                <div
-                  className="onboarding-card ui-scaled"
-                  style={{
-                    pointerEvents: 'auto',
-                    width: 'min(590px, calc(90% / var(--ui-scale, 1)))',
-                    padding: 20,
-                    borderRadius: 12,
-                    background: 'rgba(17, 20, 28, 0.92)',
-                    border: '1px solid #2A3244',
-                    backdropFilter: 'blur(16px)',
-                    boxShadow: '0 20px 52px rgba(0,0,0,0.6)',
+            {!zenMode && !explorerCollapsed && isArchiProject && leftView === 'navigator' && viewMode !== 'git_diff' ? (
+              <ArchiNavigatorPanel
+                project={snapshot.project}
+                focusElementId={focusedElementId}
+                width={panelWidths.navigator}
+                onResize={(d) => resizePanel('navigator', d)}
+                onResetWidth={() => resetPanelWidth('navigator')}
+                onClose={() => setExplorerCollapsed(true)}
+                onSelectElement={handleSelectElement}
+                onSelectRelation={handleSelectRelation}
+              />
+            ) : (
+              !zenMode && (
+                <WorkspaceExplorer
+                  collapsed={explorerCollapsed}
+                  onToggleCollapse={() => setExplorerCollapsed((c) => !c)}
+                  activeTab={explorerTab}
+                  onChangeTab={setExplorerTab}
+                  hideCollapsedBar
+                  dedicatedMode
+                  width={panelWidths.left}
+                  onResize={(d) => resizePanel('left', d)}
+                  onResetWidth={() => resetPanelWidth('left')}
+                  project={snapshot.project}
+                  activeDiagram={activeDiagram}
+                  workspaceDir={snapshot.workspace_dir}
+                  workspaceFiles={snapshot.workspace_files}
+                  gitFiles={snapshot.git_status?.files ?? []}
+                  viewMode={viewMode}
+                  gitDiff={gitDiff}
+                  commits={gitCommits}
+                  branches={gitBranches}
+                  baseRef={diffBaseRef}
+                  headRef={diffHeadRef}
+                  onChangeDiffRefs={(b, h) => {
+                    setDiffBaseRef(b);
+                    setDiffHeadRef(h);
                   }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 6 }}>
-                    <div style={{ fontFamily: 'var(--font-title)', fontSize: 18, letterSpacing: '0.06em' }}>
-                      {t('app.emptyProjectHeading', { name: snapshot.project.name.toUpperCase() })}
-                    </div>
-                    <div className="seg-choice-group">
-                      <button
-                        type="button"
-                        className={`seg-choice ${(snapshot.project.mode ?? 'modeling') === 'modeling' ? 'active' : ''}`}
-                        onClick={() => void handleSwitchProjectMode('modeling')}
-                      >
-                        UML / BPMN
-                      </button>
-                      <button
-                        type="button"
-                        className={`seg-choice ${snapshot.project.mode === 'archimate' ? 'active' : ''}`}
-                        onClick={() => void handleSwitchProjectMode('archimate')}
-                      >
-                        ArchiMate 3.2
-                      </button>
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 12.5, color: '#94A3B8', marginBottom: 14 }}>
-                    {t('app.emptyProjectSub')}
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8, marginBottom: 12 }}>
-                    {getLocalizedDiagramCatalog(locale)
-                      .filter((dt) =>
-                        snapshot.project.mode === 'archimate'
-                          ? dt.group === 'ArchiMate 3.2'
-                          : dt.group !== 'ArchiMate 3.2',
-                      )
-                      .map((dt) => (
-                        <button
-                          key={dt.kind}
-                          type="button"
-                          className="palette-item"
-                          style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}
-                          onClick={() => openWizardForKind(dt.kind)}
-                        >
-                          <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9' }}>{dt.title}</span>
-                          <span className="mono" style={{ fontSize: 10, color: 'var(--accent-cobalt)' }}>{dt.group}</span>
-                        </button>
-                      ))}
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-                    <button type="button" className="pill-btn primary" onClick={() => openWizardForKind()}>
-                      <LayoutTemplate size={12} />
-                      <span>{t('app.openDiagramWizard')}</span>
-                    </button>
-                    <button type="button" className="pill-btn" onClick={() => setNewProjectOpen(true)}>
-                      <FilePlus2 size={12} />
-                      <span>{t('topbar.newProject')}</span>
-                    </button>
-                    <button type="button" className="pill-btn" onClick={() => void handleImportArchimate()}>
-                      <Layers size={12} color="#34D399" />
-                      <span>{t('archi.importFile')}</span>
-                    </button>
-                  </div>
+                  onSelectDiagram={(id) => {
+                    handleSelectDiagram(id);
+                    if (viewMode === 'git_diff' || viewMode === 'xray') return;
+                    setViewMode('diagram');
+                  }}
+                  onSelectElement={handleSelectElement}
+                  onSelectRelation={handleSelectRelation}
+                  onRunScript={(rel) => void handleRunScript(rel)}
+                  onOpenWorkspace={() => void handleOpenWorkspaceFolder()}
+                  onNewProject={() => {
+                    setNewProjectDefaultMode(snapshot.project.mode ?? 'modeling');
+                    setNewProjectOpen(true);
+                  }}
+                  onNewDiagram={() => openWizardForKind()}
+                  onNewPackage={() =>
+                    openTextPrompt(
+                      t('app.prompt.newPackageTitle'),
+                      t('app.prompt.packageName'),
+                      'services',
+                      (val) => {
+                        if (val.trim()) {
+                          void execCmd({ kind: 'create_package', name: val.trim(), parent_id: null });
+                        }
+                      },
+                    )
+                  }
+                  onNewShowcase={() =>
+                    void (isArchiProject ? handleLoadArchimateShowcase() : handleResetShowcase())
+                  }
+                  onPackageContextMenu={handlePackageContextMenu}
+                  onElementContextMenu={handleElementContextMenu}
+                  onDiagramContextMenu={handleDiagramContextMenu}
+                />
+              )
+            )}
 
-                  <div style={{ borderTop: '1px solid #232938', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div className="section-label" style={{ marginBottom: 2 }}>
-                      {t('app.templatesLabel')}
-                    </div>
-                    <button
-                      type="button"
-                      className="palette-item"
-                      style={{ width: '100%', justifyContent: 'space-between' }}
-                      onClick={() =>
-                        void (snapshot.project.mode === 'archimate'
-                          ? handleLoadArchimateShowcase()
-                          : handleResetShowcase())
-                      }
+            <main className="center-stage">
+              {!zenMode && dslSplit && canDslSplit && activeDiagram && (
+                <LiveDslPane
+                  diagramId={activeDiagram.id}
+                  diagramKind={activeDiagram.kind}
+                  dslText={dslText}
+                  parseError={dslError}
+                  fontSize={settings.dslFontSize}
+                  wordWrap={settings.dslWordWrap}
+                  autoSync={settings.dslAutoSync}
+                  width={panelWidths.dsl}
+                  onResize={(d) => resizePanel('dsl', d)}
+                  onResetWidth={() => resetPanelWidth('dsl')}
+                  onChangeDsl={handleChangeDsl}
+                  onApplyDsl={() => {
+                    if (activeDiagram) void applyDslSource(activeDiagram.id, dslText);
+                  }}
+                  onRefreshDsl={() => {
+                    dslDirtyRef.current = false;
+                    void loadDslForDiagram(activeDiagram.id);
+                  }}
+                />
+              )}
+
+              {!zenMode && !isArchiProject && activeDiagram && viewMode === 'diagram' && (
+                <StudioPalette
+                  side="left"
+                  open={studioPaletteOpen}
+                  diagramKind={activeDiagram.kind}
+                  diagramViewpoint={activeDiagram.viewpoint ?? null}
+                  activeTool={activeTool}
+                  connectRelationKind={connectRelationKind}
+                  onSelectTool={(tool, relKind) => {
+                    setActiveTool(tool);
+                    if (relKind) setConnectRelationKind(relKind);
+                  }}
+                  onToggleOpen={() => setStudioPaletteOpen((o) => !o)}
+                  onHoverHint={setPaletteHoverHint}
+                />
+              )}
+
+              <div className="canvas-viewport">
+                <canvas ref={canvasRef} className="canvas-el" />
+
+                {viewMode === 'archi_matrix' && (
+                  <ArchiMatrixView
+                    project={snapshot.project}
+                    onSelectElement={(elId) => {
+                      handleSelectElement(elId);
+                      setViewMode('diagram');
+                    }}
+                    onSelectRelation={handleSelectRelation}
+                    onCreateRelation={async (srcId, dstId, relKind) => {
+                      await execCmd({
+                        kind: 'create_relation',
+                        id: crypto.randomUUID(),
+                        diagram_id: activeDiagram?.id ?? null,
+                        relation_kind: relKind,
+                        source_id: srcId,
+                        target_id: dstId,
+                        label: null,
+                        stereotype: null,
+                        source_multiplicity: null,
+                        target_multiplicity: null,
+                        guard: null,
+                        order: null,
+                        fragment_id: null,
+                        operand_index: null,
+                      });
+                    }}
+                  />
+                )}
+
+                {viewMode === 'archi_visualiser' && (
+                  <ArchiVisualiserView
+                    project={snapshot.project}
+                    focusElementId={focusedElementId}
+                    onSelectElement={handleSelectElement}
+                    onJumpToElement={(elId) => {
+                      handleSelectElement(elId);
+                      setViewMode('diagram');
+                    }}
+                  />
+                )}
+
+                {/* Empty Project Onboarding (when project has 0 diagrams) */}
+                {!zenMode && diagrams.length === 0 && viewMode === 'diagram' && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      pointerEvents: 'none',
+                      zIndex: 12,
+                    }}
+                  >
+                    <div
+                      className="onboarding-card ui-scaled"
+                      style={{
+                        pointerEvents: 'auto',
+                        width: 'min(590px, calc(90% / var(--ui-scale, 1)))',
+                        padding: 20,
+                        borderRadius: 12,
+                        background: 'rgba(17, 20, 28, 0.92)',
+                        border: '1px solid #2A3244',
+                        backdropFilter: 'blur(16px)',
+                        boxShadow: '0 20px 52px rgba(0,0,0,0.6)',
+                      }}
                     >
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
-                        <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9', display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <Sparkles size={12} color="#38BDF8" />
-                          {snapshot.project.mode === 'archimate'
-                            ? t('archi.showcaseTitle')
-                            : t('app.loadShowcaseTemplate')}
-                        </span>
-                        <span style={{ fontSize: 11, color: '#94A3B8' }}>
-                          {snapshot.project.mode === 'archimate'
-                            ? t('archi.showcaseDesc')
-                            : t('app.loadShowcaseTemplateDesc')}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 6 }}>
+                        <div style={{ fontFamily: 'var(--font-title)', fontSize: 18, letterSpacing: '0.06em' }}>
+                          {t('app.emptyProjectHeading', { name: snapshot.project.name.toUpperCase() })}
+                        </div>
+                        <span className={`studio-badge ${isArchiProject ? 'archi' : 'uml'}`}>
+                          {isArchiProject ? t('dashboard.archiTag') : t('dashboard.umlTag')}
                         </span>
                       </div>
-                    </button>
+                      <div style={{ fontSize: 12.5, color: '#94A3B8', marginBottom: 14 }}>
+                        {t('app.emptyProjectSub')}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8, marginBottom: 12 }}>
+                        {getLocalizedDiagramCatalog(locale)
+                          .filter((dt) =>
+                            isArchiProject
+                              ? dt.group === 'ArchiMate 3.2'
+                              : dt.group !== 'ArchiMate 3.2',
+                          )
+                          .map((dt) => (
+                            <button
+                              key={dt.kind}
+                              type="button"
+                              className="palette-item"
+                              style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}
+                              onClick={() => openWizardForKind(dt.kind)}
+                            >
+                              <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9' }}>{dt.title}</span>
+                              <span className="mono" style={{ fontSize: 10, color: 'var(--accent-cobalt)' }}>{dt.group}</span>
+                            </button>
+                          ))}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+                        <button type="button" className="pill-btn primary" onClick={() => openWizardForKind()}>
+                          <LayoutTemplate size={12} />
+                          <span>{t('app.openDiagramWizard')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          onClick={() => {
+                            setNewProjectDefaultMode(snapshot.project.mode ?? 'modeling');
+                            setNewProjectOpen(true);
+                          }}
+                        >
+                          <FilePlus2 size={12} />
+                          <span>{t('topbar.newProject')}</span>
+                        </button>
+                        {isArchiProject && (
+                          <button type="button" className="pill-btn" onClick={() => void handleImportArchimate()}>
+                            <Layers size={12} color="#34D399" />
+                            <span>{t('archi.importFile')}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div style={{ borderTop: '1px solid #232938', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div className="section-label" style={{ marginBottom: 2 }}>
+                          {t('app.templatesLabel')}
+                        </div>
+                        <button
+                          type="button"
+                          className="palette-item"
+                          style={{ width: '100%', justifyContent: 'space-between' }}
+                          onClick={() =>
+                            void (isArchiProject
+                              ? handleLoadArchimateShowcase()
+                              : handleResetShowcase())
+                          }
+                        >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, textAlign: 'left' }}>
+                            <span style={{ fontWeight: 700, fontSize: 12, color: '#F1F5F9', display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <Sparkles size={12} color="#38BDF8" />
+                              {isArchiProject
+                                ? t('archi.showcaseTitle')
+                                : t('app.loadShowcaseTemplate')}
+                            </span>
+                            <span style={{ fontSize: 11, color: '#94A3B8' }}>
+                              {isArchiProject
+                                ? t('archi.showcaseDesc')
+                                : t('app.loadShowcaseTemplateDesc')}
+                            </span>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            )}
+                )}
 
-            {/* Empty Diagram Quick-Start Hint */}
-            {!zenMode && activeDiagram && activeDiagram.nodes.length === 0 && viewMode === 'diagram' && (
-              <div
-                className="onboarding-card ui-scaled"
-                style={{
-                  position: 'absolute',
-                  top: '44%',
-                  left: '50%',
-                  transform: 'translate(-50%, -50%)',
-                  padding: '16px 20px',
-                  borderRadius: 12,
-                  background: 'rgba(17, 20, 28, 0.88)',
-                  border: '1px solid #2A3244',
-                  backdropFilter: 'blur(14px)',
-                  textAlign: 'center',
-                  maxWidth: 440,
-                  zIndex: 12,
-                }}
-              >
-                <div style={{ fontFamily: 'var(--font-title)', fontSize: 15, letterSpacing: '0.06em', marginBottom: 4 }}>
-                  {t('app.emptyDiagramHeading', { name: activeDiagram.name.toUpperCase() })}
-                </div>
-                <div style={{ fontSize: 12, color: '#94A3B8', marginBottom: 12 }}>
-                  {t('app.emptyDiagramSub')}
-                </div>
-                <div style={{ display: 'flex', gap: 6, justifyContent: 'center', flexWrap: 'wrap' }}>
-                  {getLocalizedDockTools(locale, activeDiagram.kind)
-                    .slice(0, 3)
-                    .map((qt) => (
-                      <button
-                        key={qt.tool}
-                        type="button"
-                        className="pill-btn"
-                        onClick={() => void handleCreateNodeAt(qt.tool, 240, 180)}
-                      >
-                        <span>+ {qt.label}</span>
-                      </button>
-                    ))}
-                  {canDslSplit && (
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      onClick={() => setDslSplit(true)}
-                    >
-                      <Code2 size={12} />
-                      <span>{t('app.liveDslBtn')}</span>
-                    </button>
+                {/* Empty Diagram Quick-Start Hint */}
+                {!zenMode && activeDiagram && activeDiagram.nodes.length === 0 && viewMode === 'diagram' && (
+                  <div
+                    className="onboarding-card ui-scaled"
+                    style={{
+                      position: 'absolute',
+                      top: '44%',
+                      left: '50%',
+                      transform: 'translate(-50%, -50%)',
+                      padding: '16px 20px',
+                      borderRadius: 12,
+                      background: 'rgba(17, 20, 28, 0.88)',
+                      border: '1px solid #2A3244',
+                      backdropFilter: 'blur(14px)',
+                      textAlign: 'center',
+                      maxWidth: 440,
+                      zIndex: 12,
+                    }}
+                  >
+                    <div style={{ fontFamily: 'var(--font-title)', fontSize: 15, letterSpacing: '0.06em', marginBottom: 4 }}>
+                      {t('app.emptyDiagramHeading', { name: activeDiagram.name.toUpperCase() })}
+                    </div>
+                    <div style={{ fontSize: 12, color: '#94A3B8', marginBottom: 12 }}>
+                      {t('app.emptyDiagramSub')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, justifyContent: 'center', flexWrap: 'wrap' }}>
+                      {getLocalizedDockTools(locale, activeDiagram.kind)
+                        .slice(0, 3)
+                        .map((qt) => (
+                          <button
+                            key={qt.tool}
+                            type="button"
+                            className="pill-btn"
+                            onClick={() => void handleCreateNodeAt(qt.tool, 240, 180)}
+                          >
+                            <span>+ {qt.label}</span>
+                          </button>
+                        ))}
+                      {canDslSplit && (
+                        <button
+                          type="button"
+                          className="pill-btn primary"
+                          onClick={() => setDslSplit(true)}
+                        >
+                          <Code2 size={12} />
+                          <span>{t('app.liveDslBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {activeDiagram && (
+                  <FloatingDock
+                    diagramKind={activeDiagram.kind}
+                    diagramViewpoint={activeDiagram.viewpoint ?? null}
+                    viewMode={viewMode}
+                    zenMode={zenMode}
+                    activeTool={activeTool}
+                    connectRelationKind={connectRelationKind}
+                    paletteOpen={studioPaletteOpen}
+                    showLabels={settings.showDockLabels}
+                    showToolHints={settings.showToolHints}
+                    commits={gitCommits}
+                    headRef={diffHeadRef}
+                    walkthrough={activeDiagram.walkthrough}
+                    zenStepIndex={zenStepIndex}
+                    laserEnabled={laserEnabled}
+                    xrayStats={{
+                      incoming: xrayImpact?.incoming_count ?? 0,
+                      outgoing: xrayImpact?.outgoing_count ?? 0,
+                      warnings: diagnostics.filter((d) => d.severity !== 'info').length,
+                    }}
+                    onSelectTool={(tool, relKind) => {
+                      setActiveTool(tool);
+                      if (relKind) setConnectRelationKind(relKind);
+                    }}
+                    onTogglePalette={() => setStudioPaletteOpen((o) => !o)}
+                    onChangeViewpoint={(vp) =>
+                      void execCmd({
+                        kind: 'set_diagram_viewpoint',
+                        diagram_id: activeDiagram.id,
+                        viewpoint: vp,
+                      })
+                    }
+                    onAutoLayout={() =>
+                      void execCmd({
+                        kind: 'auto_layout',
+                        diagram_id: activeDiagram.id,
+                        keep_pinned: true,
+                      })
+                    }
+                    showGhosts={showGhosts}
+                    onToggleGhosts={() => setShowGhosts((g) => !g)}
+                    onSelectCommitHead={(refStr) => setDiffHeadRef(refStr)}
+                    onZenStep={(delta) => {
+                      const total = Math.max(1, activeDiagram.walkthrough.length);
+                      setZenStepIndex((i) => (i + delta + total) % total);
+                    }}
+                    onToggleLaser={() => setLaserEnabled((l) => !l)}
+                    onFitView={() => engineRef.current?.fitToView()}
+                    onExitZen={() => setZenMode(false)}
+                  />
+                )}
+
+                {!zenMode && viewMode === 'xray' && activeDiagram && (
+                  <XRayQuickFixOverlay
+                    diagram={activeDiagram}
+                    camera={activeCamera}
+                    diagnostics={diagnostics}
+                    onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
+                  />
+                )}
+
+                {!zenMode &&
+                  activeDiagram &&
+                  (settings.minimapMode === 'always' ||
+                    (settings.minimapMode === 'xray' && viewMode === 'xray')) && (
+                    <Minimap
+                      diagram={activeDiagram}
+                      viewportRect={
+                        engineRef.current?.getViewportWorldRect() ?? { x: 0, y: 0, w: 900, h: 600 }
+                      }
+                      xrayImpact={xrayImpact}
+                      onPanTo={(wx, wy) => engineRef.current?.panToWorldPoint(wx, wy)}
+                    />
                   )}
-                </div>
-              </div>
-            )}
 
-            {activeDiagram && (
-              <FloatingDock
-                diagramKind={activeDiagram.kind}
-                diagramViewpoint={activeDiagram.viewpoint ?? null}
-                viewMode={viewMode}
-                zenMode={zenMode}
-                activeTool={activeTool}
-                connectRelationKind={connectRelationKind}
-                canUndo={snapshot.can_undo}
-                canRedo={snapshot.can_redo}
-                showGhosts={showGhosts}
-                showLabels={settings.showDockLabels}
-                showToolHints={settings.showToolHints}
-                commits={gitCommits}
-                headRef={diffHeadRef}
-                walkthrough={activeDiagram.walkthrough}
-                zenStepIndex={zenStepIndex}
-                laserEnabled={laserEnabled}
-                xrayStats={{
-                  incoming: xrayImpact?.incoming_count ?? 0,
-                  outgoing: xrayImpact?.outgoing_count ?? 0,
-                  warnings: diagnostics.filter((d) => d.severity !== 'info').length,
-                }}
-                onSelectTool={(tool, relKind) => {
-                  setActiveTool(tool);
-                  if (relKind) setConnectRelationKind(relKind);
-                }}
-                onUndo={() => void handleUndo()}
-                onRedo={() => void handleRedo()}
-                onAutoLayout={() =>
-                  void execCmd({
-                    kind: 'auto_layout',
-                    diagram_id: activeDiagram.id,
-                    keep_pinned: true,
-                  })
-                }
-                onToggleGhosts={() => setShowGhosts((g) => !g)}
-                onSelectCommitHead={(refStr) => setDiffHeadRef(refStr)}
-                onZenStep={(delta) => {
-                  const total = Math.max(1, activeDiagram.walkthrough.length);
-                  setZenStepIndex((i) => (i + delta + total) % total);
-                }}
-                onToggleLaser={() => setLaserEnabled((l) => !l)}
-                onFitView={() => engineRef.current?.fitToView()}
-                onExitZen={() => setZenMode(false)}
+                {inlineRename && (
+                  <div
+                    style={{
+                      position: 'fixed',
+                      left: Math.min(window.innerWidth - 220, Math.max(12, inlineRename.x - 80)),
+                      top: Math.max(48, inlineRename.y - 16),
+                      zIndex: 70,
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="input-dark ui-scaled"
+                      style={{
+                        width: 190,
+                        borderColor: 'var(--accent-cobalt)',
+                        boxShadow: '0 8px 24px rgba(0,0,0,0.65)',
+                      }}
+                      value={inlineRename.value}
+                      onChange={(e) => setInlineRename({ ...inlineRename, value: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitInlineRename();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setInlineRename(null);
+                        }
+                      }}
+                      onBlur={commitInlineRename}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {!zenMode && isArchiProject && activeDiagram && viewMode === 'diagram' && (
+                <StudioPalette
+                  side="right"
+                  open={studioPaletteOpen}
+                  diagramKind={activeDiagram.kind}
+                  diagramViewpoint={activeDiagram.viewpoint ?? null}
+                  activeTool={activeTool}
+                  connectRelationKind={connectRelationKind}
+                  onSelectTool={(tool, relKind) => {
+                    setActiveTool(tool);
+                    if (relKind) setConnectRelationKind(relKind);
+                  }}
+                  onToggleOpen={() => setStudioPaletteOpen((o) => !o)}
+                  onHoverHint={setPaletteHoverHint}
+                />
+              )}
+            </main>
+
+            {!zenMode && rightPanel === 'ai' && (
+              <AiCopilotDrawer
+                open
+                onClose={() => setRightPanel(null)}
+                config={copilotConfig}
+                authStatus={authStatus}
+                authBusy={authBusy}
+                liveModels={liveModels}
+                modelsLoading={modelsLoading}
+                onRefreshModels={(prov) => refreshLiveModels(authStatus, prov)}
+                onSelectModel={handleSelectModel}
+                onStartChatgptOauth={() => void handleStartChatgptOauth()}
+                onStartOpenrouterOauth={() => void handleStartOpenrouterOauth()}
+                messages={copilotMessages}
+                aiLog={snapshot.ai_log}
+                canUndoAi={snapshot.can_undo_ai}
+                lastAiLabel={snapshot.last_ai_label}
+                busy={copilotBusy}
+                statusEvent={copilotStatus}
+                liveSteps={liveSteps}
+                liveTrace={liveTrace}
+                streamingDraft={streamingDraft}
+                busyStartedAt={busyStartedAt}
+                width={panelWidths.ai}
+                onResize={(d) => resizePanel('ai', d)}
+                onResetWidth={() => resetPanelWidth('ai')}
+                demoScriptAvailable={demoScriptAvailable}
+                onSendPrompt={(p, atts) => void handleSendCopilot(p, atts)}
+                onClearChat={handleClearCopilotChat}
+                onRetryLast={() => void handleRetryLastCopilot()}
+                onUndoAi={() => void handleUndoAi()}
+                onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
+                onOpenFullSettings={() => openSettings('ai')}
+                onNotify={notify}
               />
             )}
 
-            {!zenMode && viewMode === 'xray' && activeDiagram && (
-              <XRayQuickFixOverlay
-                diagram={activeDiagram}
-                camera={activeCamera}
+            {!zenMode && rightPanel === 'audit' && (
+              <AuditPanel
                 diagnostics={diagnostics}
+                project={snapshot.project}
+                width={panelWidths.audit}
+                onResize={(d) => resizePanel('audit', d)}
+                onResetWidth={() => resetPanelWidth('audit')}
+                onClose={() => setRightPanel(null)}
+                onRefresh={() => {
+                  void bridge
+                    .runLinter()
+                    .then((list) => setDiagnostics(list))
+                    .catch(() => {});
+                }}
+                onSelectElement={handleSelectElement}
                 onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
               />
             )}
 
-            {!zenMode &&
-              activeDiagram &&
-              (settings.minimapMode === 'always' ||
-                (settings.minimapMode === 'xray' && viewMode === 'xray')) && (
-                <Minimap
-                  diagram={activeDiagram}
-                  viewportRect={
-                    engineRef.current?.getViewportWorldRect() ?? { x: 0, y: 0, w: 900, h: 600 }
-                  }
-                  xrayImpact={xrayImpact}
-                  onPanTo={(wx, wy) => engineRef.current?.panToWorldPoint(wx, wy)}
-                />
-              )}
+            {!zenMode && isArchiProject && rightPanel === 'hints' && (
+              <ArchiHintsPanel
+                hoverHint={paletteHoverHint}
+                selectedElement={selectedElementObj}
+                selectedRelation={selectedRelationObj}
+                activeDiagram={activeDiagram}
+                width={panelWidths.hints}
+                onResize={(d) => resizePanel('hints', d)}
+                onResetWidth={() => resetPanelWidth('hints')}
+                onClose={() => setRightPanel(null)}
+              />
+            )}
 
-            {inlineRename && (
-              <div
-                style={{
-                  position: 'fixed',
-                  left: Math.min(window.innerWidth - 220, Math.max(12, inlineRename.x - 80)),
-                  top: Math.max(48, inlineRename.y - 16),
-                  zIndex: 70,
+            {!zenMode && rightPanel === 'inspector' && (
+              <Inspector
+                collapsed={false}
+                onToggleCollapse={() => setRightPanel(null)}
+                hideCollapsedBar
+                hideAuditTab
+                width={panelWidths.inspector}
+                onResize={(d) => resizePanel('inspector', d)}
+                onResetWidth={() => resetPanelWidth('inspector')}
+                onAutoSizeNode={(nid) => engineRef.current?.autoSizeNode(nid)}
+                project={snapshot.project}
+                diagram={activeDiagram}
+                selectedNodeIds={selectedNodeIds}
+                selectedEdgeId={selectedEdgeId}
+                viewMode={viewMode}
+                xrayImpact={xrayImpact}
+                diagnostics={diagnostics}
+                gitDiff={gitDiff}
+                onExecuteCommand={(cmd) => {
+                  if (cmd.kind === 'delete_element') {
+                    const eid = String(cmd.element_id ?? '');
+                    const elName = snapshot.project.elements[eid]?.name ?? eid;
+                    confirmOrRun(
+                      t('app.confirmDeleteTitle'),
+                      t('app.confirmDeleteElement', { name: elName }),
+                      () => void execCmd(cmd),
+                    );
+                  } else if (cmd.kind === 'delete_relation') {
+                    confirmOrRun(
+                      t('app.confirmDeleteTitle'),
+                      t('app.confirmDeleteRelation'),
+                      () => void execCmd(cmd),
+                    );
+                  } else {
+                    void execCmd(cmd);
+                  }
                 }}
-              >
-                <input
-                  autoFocus
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="input-dark ui-scaled"
-                  style={{
-                    width: 190,
-                    borderColor: 'var(--accent-cobalt)',
-                    boxShadow: '0 8px 24px rgba(0,0,0,0.65)',
-                  }}
-                  value={inlineRename.value}
-                  onChange={(e) => setInlineRename({ ...inlineRename, value: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitInlineRename();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setInlineRename(null);
-                    }
-                  }}
-                  onBlur={commitInlineRename}
-                />
-              </div>
+                onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
+                onSelectElement={handleSelectElement}
+                onSelectDiagram={(id) => {
+                  handleSelectDiagram(id);
+                  setViewMode('diagram');
+                }}
+                onRemoveSelectedNodes={handleRemoveSelectedNodes}
+                onClearSelection={() => setSelectedNodeIds([])}
+                onNewDiagram={() => openWizardForKind()}
+              />
+            )}
+
+            {!zenMode && (
+              <ActivityRail
+                side="right"
+                ariaLabel={t('rail.rightAria')}
+                topItems={[
+                  {
+                    id: 'inspector',
+                    icon: <SlidersHorizontal size={16} />,
+                    label: t('rail.inspector'),
+                    active: inspectorActive,
+                    onClick: () =>
+                      setRightPanel((p) => (p === 'inspector' ? null : 'inspector')),
+                  },
+                  ...(isArchiProject
+                    ? [
+                        {
+                          id: 'hints',
+                          icon: <HelpCircle size={16} />,
+                          label: t('archi.hintsTab'),
+                          active: hintsActive,
+                          onClick: () =>
+                            setRightPanel((p) => (p === 'hints' ? null : 'hints')),
+                        },
+                      ]
+                    : []),
+                  {
+                    id: 'ai',
+                    icon: <Bot size={17} />,
+                    label: t('topbar.copilotTitle'),
+                    active: rightPanel === 'ai',
+                    busy: copilotBusy,
+                    accent: 'cyan',
+                    dot: aiConnected ? 'emerald' : 'amber',
+                    dividerBefore: true,
+                    onClick: () => setRightPanel((p) => (p === 'ai' ? null : 'ai')),
+                  },
+                  {
+                    id: 'audit',
+                    icon: <AlertTriangle size={16} />,
+                    label: t('rail.audit'),
+                    active: auditActive,
+                    accent: 'amber',
+                    badge: diagnostics.length > 0 ? formatCount(diagnostics.length) : undefined,
+                    badgeTone: hasDiagErrors ? 'coral' : 'amber',
+                    dividerBefore: true,
+                    onClick: () => setRightPanel((p) => (p === 'audit' ? null : 'audit')),
+                  },
+                ]}
+                bottomItems={[
+                  {
+                    id: 'zen',
+                    icon: <Maximize2 size={15} />,
+                    label: t('rail.zen'),
+                    onClick: toggleZenMode,
+                  },
+                ]}
+              />
             )}
           </div>
-        </main>
 
-        {!zenMode && rightPanel === 'ai' && (
-          <AiCopilotDrawer
-            open
-            onClose={() => setRightPanel(null)}
-            config={copilotConfig}
-            authStatus={authStatus}
-            authBusy={authBusy}
-            liveModels={liveModels}
-            modelsLoading={modelsLoading}
-            onRefreshModels={(prov) => refreshLiveModels(authStatus, prov)}
-            onSelectModel={handleSelectModel}
-            onStartChatgptOauth={() => void handleStartChatgptOauth()}
-            onStartOpenrouterOauth={() => void handleStartOpenrouterOauth()}
-            messages={copilotMessages}
-            aiLog={snapshot.ai_log}
-            canUndoAi={snapshot.can_undo_ai}
-            lastAiLabel={snapshot.last_ai_label}
-            busy={copilotBusy}
-            statusEvent={copilotStatus}
-            liveSteps={liveSteps}
-            liveTrace={liveTrace}
-            streamingDraft={streamingDraft}
-            busyStartedAt={busyStartedAt}
-            width={panelWidths.ai}
-            onResize={(d) => resizePanel('ai', d)}
-            onResetWidth={() => resetPanelWidth('ai')}
-            demoScriptAvailable={demoScriptAvailable}
-            onSendPrompt={(p, atts) => void handleSendCopilot(p, atts)}
-            onClearChat={handleClearCopilotChat}
-            onRetryLast={() => void handleRetryLastCopilot()}
-            onUndoAi={() => void handleUndoAi()}
-            onRunDemoScript={() => void handleRunScript('scripts/demo_add_notification.py')}
-            onOpenFullSettings={() => openSettings('ai')}
-            onNotify={notify}
-          />
-        )}
-
-        {!zenMode && rightPanel === 'audit' && (
-          <AuditPanel
-            diagnostics={diagnostics}
-            project={snapshot.project}
-            width={panelWidths.audit}
-            onResize={(d) => resizePanel('audit', d)}
-            onResetWidth={() => resetPanelWidth('audit')}
-            onClose={() => setRightPanel(null)}
-            onRefresh={() => {
-              void bridge
-                .runLinter()
-                .then((list) => setDiagnostics(list))
-                .catch(() => {});
-            }}
-            onSelectElement={handleSelectElement}
-            onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
-          />
-        )}
-
-        {!zenMode && rightPanel === 'inspector' && (
-          <Inspector
-            collapsed={false}
-            onToggleCollapse={() => setRightPanel(null)}
-            hideCollapsedBar
-            hideAuditTab
-            width={panelWidths.inspector}
-            onResize={(d) => resizePanel('inspector', d)}
-            onResetWidth={() => resetPanelWidth('inspector')}
-            onAutoSizeNode={(nid) => engineRef.current?.autoSizeNode(nid)}
-            project={snapshot.project}
-            diagram={activeDiagram}
-            selectedNodeIds={selectedNodeIds}
-            selectedEdgeId={selectedEdgeId}
-            viewMode={viewMode}
-            xrayImpact={xrayImpact}
-            diagnostics={diagnostics}
-            gitDiff={gitDiff}
-            onExecuteCommand={(cmd) => {
-              if (cmd.kind === 'delete_element') {
-                const eid = String(cmd.element_id ?? '');
-                const elName = snapshot.project.elements[eid]?.name ?? eid;
-                confirmOrRun(
-                  t('app.confirmDeleteTitle'),
-                  t('app.confirmDeleteElement', { name: elName }),
-                  () => void execCmd(cmd),
-                );
-              } else if (cmd.kind === 'delete_relation') {
-                confirmOrRun(
-                  t('app.confirmDeleteTitle'),
-                  t('app.confirmDeleteRelation'),
-                  () => void execCmd(cmd),
-                );
-              } else {
-                void execCmd(cmd);
-              }
-            }}
-            onApplyQuickFix={(fix) => void handleApplyQuickFix(fix)}
-            onSelectElement={handleSelectElement}
-            onRemoveSelectedNodes={handleRemoveSelectedNodes}
-            onClearSelection={() => setSelectedNodeIds([])}
-            onNewDiagram={() => openWizardForKind('class')}
-          />
-        )}
-
-        {!zenMode && (
-          <ActivityRail
-            side="right"
-            ariaLabel={t('rail.rightAria')}
-            topItems={[
-              {
-                id: 'inspector',
-                icon: <SlidersHorizontal size={16} />,
-                label: t('rail.inspector'),
-                active: inspectorActive,
-                onClick: () =>
-                  setRightPanel((p) => (p === 'inspector' ? null : 'inspector')),
-              },
-              {
-                id: 'ai',
-                icon: <Bot size={17} />,
-                label: t('topbar.copilotTitle'),
-                active: rightPanel === 'ai',
-                busy: copilotBusy,
-                accent: 'cyan',
-                dot: aiConnected ? 'emerald' : 'amber',
-                dividerBefore: true,
-                onClick: () => setRightPanel((p) => (p === 'ai' ? null : 'ai')),
-              },
-              {
-                id: 'audit',
-                icon: <AlertTriangle size={16} />,
-                label: t('rail.audit'),
-                active: auditActive,
-                accent: 'amber',
-                badge: diagnostics.length > 0 ? formatCount(diagnostics.length) : undefined,
-                badgeTone: hasDiagErrors ? 'coral' : 'amber',
-                dividerBefore: true,
-                onClick: () => setRightPanel((p) => (p === 'audit' ? null : 'audit')),
-              },
-            ]}
-            bottomItems={[
-              {
-                id: 'zen',
-                icon: <Maximize2 size={15} />,
-                label: t('rail.zen'),
-                onClick: toggleZenMode,
-              },
-            ]}
-          />
-        )}
-      </div>
-
-      {zenMode && (
-        <ZenOverlay
-          step={activeStep}
-          stepNumber={zenStepIndex + 1}
-          onExit={() => setZenMode(false)}
-        />
+          {zenMode && (
+            <ZenOverlay
+              step={activeStep}
+              stepNumber={zenStepIndex + 1}
+              onExit={() => setZenMode(false)}
+            />
+          )}
+        </div>
       )}
 
       <NewProjectModal
         open={newProjectOpen}
+        defaultMode={newProjectDefaultMode}
         onClose={() => setNewProjectOpen(false)}
         onImportArchimate={() => void handleImportArchimate()}
         onCreated={async (name, path, description, showcase, initialDiagram, mode) => {
@@ -3754,6 +4118,10 @@ export const App: React.FC = () => {
             setSelectedNodeIds([]);
             setSelectedEdgeId(null);
             setViewMode('diagram');
+            setLeftView('explorer');
+            setExplorerTab('model');
+            setScreen('studio');
+            setHasEnteredStudio(true);
             recordRecentWorkspace(next);
             notify(t('app.notify.createdProject', { name: next.project.name }), 'success');
           } catch (err) {
@@ -4134,7 +4502,7 @@ export const App: React.FC = () => {
         items={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
-    </div>
+    </>
   );
 };
 
